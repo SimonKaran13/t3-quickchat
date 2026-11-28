@@ -36,6 +36,11 @@ bar), and for git projects the branch and **Current checkout** vs **New worktree
 where the branch becomes the worktree's base). The model pill opens a picker with your T3 Code
 model catalog, favorites, and reasoning effort, read from `~/.t3/userdata`.
 
+In the model picker, type to search every provider, **↑ / ↓** to move, **Tab** to switch
+provider, **Return** to choose and **Esc** to close it.
+
+To toggle the bar from a script: `kill -USR1 $(pgrep -x T3QuickChat)`.
+
 When an agent stops to ask a
 question or request approval, the bar links you to T3 Code to answer.
 
@@ -66,8 +71,12 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
 
 - `GlobalHotKey.swift`: Carbon `RegisterEventHotKey`, so no Accessibility permission is needed.
 - `QuickChatPanel.swift`: a borderless non-activating `NSPanel` at floating level that can join
-  all Spaces and full-screen apps. It takes key focus without bringing other windows forward,
-  and keeps its top edge fixed while the SwiftUI content grows.
+  all Spaces and full-screen apps. It takes key focus without bringing other windows forward.
+  The window is a fixed transparent canvas, so the bar's show, hide and grow animations are
+  SwiftUI springs (`Motion` in `ChatStore.swift`) and the window never resizes.
+- `QuickChatView.swift`: the bar, chips, transcript and model picker.
+- `Catalog.swift` / `ProviderLogo.swift`: the model catalog read from `~/.t3/userdata`, and
+  the provider logos.
 - `T3Client.swift`: runs the `t3` CLI with prompts on stdin and parses its JSON output.
 - `ChatStore.swift`: starts or continues a thread, then polls `t3 thread show` every 0.8s
   until the run settles. Replies arrive a message at a time, not token by token.

@@ -11,19 +11,19 @@ struct MarkdownText: View {
                 switch segment {
                 case let .prose(prose):
                     Text(Self.attributed(prose))
-                        .font(.system(size: 14))
-                        .lineSpacing(3)
+                        .font(.system(size: 13.5))
+                        .lineSpacing(3.5)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 case let .code(code):
                     ScrollView(.horizontal, showsIndicators: false) {
                         Text(code)
-                            .font(.system(size: 12, design: .monospaced))
+                            .font(.system(size: 11.5, design: .monospaced))
                             .textSelection(.enabled)
                             .padding(10)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.07)))
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.06)))
                 }
             }
         }

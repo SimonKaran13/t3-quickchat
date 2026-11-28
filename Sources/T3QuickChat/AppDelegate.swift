@@ -1,5 +1,6 @@
 import AppKit
 import ServiceManagement
+import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -10,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var hotKeyMenuItem: NSMenuItem!
     private var launchAtLoginItem: NSMenuItem!
+    private var toggleSignal: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -20,6 +22,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setUpStatusItem()
         registerHotKey()
+
+        // `kill -USR1 <pid>` toggles the bar, for scripting it from other tools.
+        signal(SIGUSR1, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+        source.setEventHandler { [weak self] in self?.controller.toggle() }
+        source.resume()
+        toggleSignal = source
 
         // Debug aid: T3QC_AUTOSUBMIT="prompt" opens the bar and sends a prompt on launch.
         if let prompt = ProcessInfo.processInfo.environment["T3QC_AUTOSUBMIT"], !prompt.isEmpty {
@@ -33,7 +42,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 store.select(project: project)
             }
             controller.show()
-            if ProcessInfo.processInfo.environment["T3QC_SHOW"] == "picker" { store.modelPickerOpen = true }
+            if ProcessInfo.processInfo.environment["T3QC_SHOW"] == "picker" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    withAnimation(Motion.pop) { self.store.modelPickerOpen = true }
+                }
+            }
         } else if !UserDefaults.standard.bool(forKey: "launchedBefore") {
             // Open once on first launch so it's obvious the app is running.
             UserDefaults.standard.set(true, forKey: "launchedBefore")

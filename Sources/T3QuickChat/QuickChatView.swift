@@ -2,70 +2,92 @@ import AppKit
 import SwiftUI
 
 enum Theme {
-    static let card = Color(red: 0.075, green: 0.082, blue: 0.098)
-    static let cardStroke = Color.white.opacity(0.07)
-    static let chipFill = Color.black.opacity(0.42)
-    static let primaryText = Color.white.opacity(0.92)
-    static let secondaryText = Color.white.opacity(0.55)
-    static let tertiaryText = Color.white.opacity(0.35)
-    static let hover = Color.white.opacity(0.08)
-    static let claude = Color(red: 0.85, green: 0.47, blue: 0.34)
+    static let card = Color(red: 0.078, green: 0.086, blue: 0.106)
+    static let chip = Color(red: 0.105, green: 0.115, blue: 0.14)
+    static let text = Color.white.opacity(0.92)
+    static let secondary = Color.white.opacity(0.56)
+    static let tertiary = Color.white.opacity(0.34)
+    static let hairline = Color.white.opacity(0.07)
+    static let hover = Color.white.opacity(0.07)
+    static let selected = Color.white.opacity(0.1)
 }
 
 struct QuickChatView: View {
     @ObservedObject var store: ChatStore
-    var onHeightChange: (CGFloat) -> Void
     var onDismiss: () -> Void
 
     @FocusState private var composerFocused: Bool
     @State private var transcriptHeight: CGFloat = 0
 
-    static let cardWidth: CGFloat = 720
-    static let outerPadding: CGFloat = 28
+    static let cardWidth: CGFloat = 560
+    static let outerPadding: CGFloat = 40 // room for shadows inside the transparent panel
     static var width: CGFloat { cardWidth + outerPadding * 2 }
-    private let maxTranscriptHeight: CGFloat = 440
+    private let maxTranscriptHeight: CGFloat = 340
+    private let cardShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+
+    private var presented: Bool { store.presented }
+    private var showsGitChips: Bool { !store.hasConversation && store.isGitProject }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
                 Spacer()
                 projectChip
                 Chip(systemImage: "desktopcomputer", title: store.machineName, showsChevron: false)
             }
-            .padding(.horizontal, 22)
+            .padding(.horizontal, 14)
+            .opacity(presented ? 1 : 0)
+            .offset(y: presented ? 0 : 6)
+            .animation(presented ? Motion.pop.delay(0.03) : Motion.out, value: presented)
 
             card
+                .scaleEffect(presented ? 1 : 0.965, anchor: .top)
+                .opacity(presented ? 1 : 0)
+                .blur(radius: presented ? 0 : 5)
+                .offset(y: presented ? 0 : -6)
 
-            if (!store.hasConversation && store.isGitProject) || store.modelPickerOpen {
-                HStack(alignment: .top, spacing: 8) {
-                    if !store.hasConversation && store.isGitProject {
+            ZStack(alignment: .top) {
+                if showsGitChips {
+                    HStack(spacing: 6) {
                         branchChip
                         checkoutChip
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
-                    if store.modelPickerOpen {
-                        ModelPicker(store: store) {
-                            store.modelPickerOpen = false
-                            composerFocused = true
-                        }
-                        .padding(.trailing, 70)
-                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
-                    }
+                    .padding(.horizontal, 14)
+                    // The picker drops over this row, so the chips step aside while it's open.
+                    .opacity(store.modelPickerOpen ? 0 : 1)
+                    .transition(.opacity.combined(with: .offset(y: -6)))
                 }
-                .padding(.horizontal, 18)
+                if store.modelPickerOpen {
+                    HStack {
+                        Spacer(minLength: 0)
+                        ModelPicker(store: store) { closePicker() }
+                    }
+                    .padding(.trailing, 44)
+                    .transition(.scale(scale: 0.92, anchor: .topTrailing).combined(with: .opacity))
+                }
             }
+            .opacity(presented ? 1 : 0)
+            .offset(y: presented ? 0 : -6)
+            .animation(presented ? Motion.pop.delay(0.05) : Motion.out, value: presented)
         }
         .frame(width: Self.cardWidth)
         .padding(Self.outerPadding)
         .environment(\.colorScheme, .dark)
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeightChange($0) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // Clicks on the empty canvas around the bar dismiss it.
+        .background(Color.clear.contentShape(Rectangle()).onTapGesture { onDismiss() })
+        .animation(Motion.layout, value: store.hasConversation)
+        .animation(Motion.layout, value: store.isGitProject)
         .onReceive(store.focusRequests) { _ in
             DispatchQueue.main.async { composerFocused = true }
         }
         .onAppear { composerFocused = true }
-        .animation(.easeOut(duration: 0.14), value: store.modelPickerOpen)
+    }
+
+    private func closePicker() {
+        withAnimation(Motion.out) { store.modelPickerOpen = false }
+        composerFocused = true
     }
 
     // MARK: Card
@@ -73,28 +95,32 @@ struct QuickChatView: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 0) {
             if store.hasConversation {
-                header
-                transcript
-                Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1)
+                header.transition(.opacity)
+                transcript.transition(.opacity)
+                Rectangle().fill(Theme.hairline).frame(height: 1)
             }
             composer
         }
-        .background(
-            RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Theme.card)
-        )
+        .background(Theme.card)
+        .clipShape(cardShape)
         .overlay(
-            RoundedRectangle(cornerRadius: 30, style: .continuous).strokeBorder(Theme.cardStroke, lineWidth: 1)
+            cardShape.strokeBorder(
+                LinearGradient(colors: [.white.opacity(0.13), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom),
+                lineWidth: 1
+            )
         )
-        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-        .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
+        .shadow(color: .black.opacity(0.28), radius: 2, y: 1)
+        .shadow(color: .black.opacity(0.5), radius: 28, y: 14)
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             Text(store.threadTitle ?? "New chat")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Theme.primaryText)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.secondary)
                 .lineLimit(1)
+                .contentTransition(.opacity)
+                .animation(Motion.quick, value: store.threadTitle)
             Spacer(minLength: 8)
             IconButton(systemImage: "square.and.pencil", help: "New chat (⌘N)") { store.newChat() }
                 .keyboardShortcut("n", modifiers: .command)
@@ -104,28 +130,34 @@ struct QuickChatView: View {
             }
             .keyboardShortcut("o", modifiers: .command)
         }
-        .padding(.leading, 26)
-        .padding(.trailing, 16)
-        .padding(.top, 16)
-        .padding(.bottom, 4)
+        .padding(.leading, 18)
+        .padding(.trailing, 10)
+        .padding(.top, 9)
+        .padding(.bottom, 1)
     }
 
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    ForEach(store.messages) { MessageRow(message: $0) }
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(store.messages) { message in
+                        MessageRow(message: message)
+                            .transition(.opacity.combined(with: .offset(y: 8)))
+                    }
                     statusRow
                     Color.clear.frame(height: 1).id("bottom")
                 }
-                .padding(.horizontal, 26)
-                .padding(.vertical, 12)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    withAnimation(Motion.layout) { transcriptHeight = height }
+                }
             }
             .scrollIndicators(.automatic)
-            .frame(height: min(max(transcriptHeight, 44), maxTranscriptHeight))
+            .frame(height: min(max(transcriptHeight, 30), maxTranscriptHeight))
             .onChange(of: store.messages) { _, _ in
-                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                withAnimation(Motion.layout) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: store.phase) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
         }
@@ -133,79 +165,101 @@ struct QuickChatView: View {
 
     @ViewBuilder
     private var statusRow: some View {
-        switch store.phase {
-        case .sending:
-            StatusLine(text: "Sending…")
-        case .working:
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                StatusLine(text: workingText(now: context.date))
-            }
-        case .needsInput:
-            HStack(spacing: 8) {
-                Image(systemName: "questionmark.bubble").foregroundStyle(.orange)
-                Text("The agent is waiting for your answer.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.secondaryText)
-                Button("Answer in T3 Code") {
-                    store.openInT3()
-                    onDismiss()
+        Group {
+            switch store.phase {
+            case .sending:
+                ShimmerText(text: "Sending")
+            case .working:
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    ShimmerText(text: workingText(now: context.date))
                 }
-                .buttonStyle(.link)
-                .font(.system(size: 13, weight: .medium))
+            case .needsInput:
+                HStack(spacing: 6) {
+                    Image(systemName: "questionmark.bubble").foregroundStyle(.orange)
+                    Text("Waiting for your answer.")
+                        .foregroundStyle(Theme.secondary)
+                    Button("Answer in T3 Code") {
+                        store.openInT3()
+                        onDismiss()
+                    }
+                    .buttonStyle(.link)
+                }
+            case let .failed(message):
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red.opacity(0.9))
+                    Text(message)
+                        .foregroundStyle(Theme.secondary)
+                        .textSelection(.enabled)
+                }
+            case .idle:
+                EmptyView()
             }
-        case let .failed(message):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                Text(message)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.secondaryText)
-                    .textSelection(.enabled)
-            }
-        case .idle:
-            EmptyView()
         }
+        .font(.system(size: 12.5))
+        .transition(.opacity)
     }
 
     private func workingText(now: Date) -> String {
-        guard let since = store.workingSince else { return "Working…" }
+        guard let since = store.workingSince else { return "Working" }
         let seconds = max(0, Int(now.timeIntervalSince(since)))
-        return seconds < 60 ? "Working… \(seconds)s" : "Working… \(seconds / 60)m \(seconds % 60)s"
+        return seconds < 60 ? "Working  \(seconds)s" : "Working  \(seconds / 60)m \(seconds % 60)s"
     }
 
     // MARK: Composer
+
+    private var canSend: Bool {
+        !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.phase != .sending
+    }
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 0) {
             TextField(
                 "",
                 text: $store.draft,
-                prompt: Text(store.hasConversation ? "Ask a follow-up…" : "Do anything…").foregroundStyle(Theme.tertiaryText),
+                prompt: Text(store.hasConversation ? "Ask a follow-up…" : "Do anything…").foregroundStyle(Theme.tertiary),
                 axis: .vertical
             )
             .textFieldStyle(.plain)
-            .font(.system(size: 17))
-            .foregroundStyle(Theme.primaryText)
-            .lineLimit(2 ... 10)
+            .font(.system(size: 15))
+            .foregroundStyle(Theme.text)
+            .lineLimit(1 ... 8)
             .focused($composerFocused)
             .onSubmit { store.submit() }
-            .padding(.horizontal, 26)
-            .padding(.top, 22)
+            .padding(.horizontal, 18)
+            .padding(.top, 15)
 
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
                 plusMenu
                 Spacer()
                 modelPill
-                IconButton(systemImage: "mic", size: 17, help: "Dictate") {
-                    composerFocused = true
-                    DispatchQueue.main.async {
-                        NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil)
+                ZStack {
+                    if canSend {
+                        Button(action: store.submit) {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundStyle(.black)
+                                .frame(width: 24, height: 24)
+                                .background(Circle().fill(.white))
+                        }
+                        .buttonStyle(PressScale())
+                        .help("Send (Return)")
+                        .transition(.scale(scale: 0.4).combined(with: .opacity))
+                    } else {
+                        IconButton(systemImage: "mic", size: 13, help: "Dictate") {
+                            composerFocused = true
+                            DispatchQueue.main.async {
+                                NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil)
+                            }
+                        }
+                        .transition(.scale(scale: 0.4).combined(with: .opacity))
                     }
                 }
+                .frame(width: 28, height: 28)
+                .animation(Motion.pop, value: canSend)
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 14)
-            .padding(.top, 10)
-            .padding(.bottom, 14)
+            .padding(.horizontal, 10)
+            .padding(.top, 9)
+            .padding(.bottom, 10)
         }
     }
 
@@ -223,9 +277,9 @@ struct QuickChatView: View {
             }
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 19, weight: .regular))
-                .foregroundStyle(Theme.primaryText.opacity(0.85))
-                .frame(width: 36, height: 36)
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(Theme.secondary)
+                .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
         }
         .menuStyle(.button)
@@ -236,36 +290,39 @@ struct QuickChatView: View {
 
     private var modelPill: some View {
         Button {
-            store.modelPickerOpen.toggle()
+            withAnimation(store.modelPickerOpen ? Motion.out : Motion.pop) { store.modelPickerOpen.toggle() }
         } label: {
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 if let model = store.model {
-                    ProviderIcon(provider: model.provider, size: 16)
+                    ProviderIcon(provider: model.provider, size: 13)
                     Text(model.name)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.primaryText)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Theme.text)
                     if let effort = store.effortLabel {
                         Text(effort)
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(Theme.secondaryText)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.secondary)
+                            .contentTransition(.opacity)
                     }
                 } else {
                     Text("Default model")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.secondaryText)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
                 }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 36)
+            .padding(.horizontal, 9)
+            .frame(height: 26)
             .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(Color.white.opacity(store.modelPickerOpen ? 0.12 : 0.07))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(store.modelPickerOpen ? 0.12 : 0.06))
             )
+            .animation(Motion.quick, value: store.model)
+            .animation(Motion.quick, value: store.effort)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
         // A thread keeps the model it started with.
         .disabled(store.hasConversation)
-        .opacity(store.hasConversation ? 0.6 : 1)
+        .opacity(store.hasConversation ? 0.55 : 1)
         .help(store.hasConversation ? "The model is set when the thread starts" : "Choose model")
     }
 
@@ -310,14 +367,14 @@ struct QuickChatView: View {
         } label: {
             Chip(
                 systemImage: "arrow.triangle.branch",
-                title: (store.useWorktree ? store.baseBranch : store.currentBranch) ?? "No git"
+                title: (store.useWorktree ? store.baseBranch : store.currentBranch) ?? "detached"
             )
+            .frame(maxWidth: 170)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .disabled(store.currentBranch == nil && store.branches.isEmpty)
     }
 
     private var checkoutChip: some View {
@@ -333,13 +390,15 @@ struct QuickChatView: View {
                 if store.useWorktree { Label("New worktree", systemImage: "checkmark") } else { Text("New worktree") }
             }
         } label: {
-            Chip(systemImage: store.useWorktree ? "square.stack.3d.up" : "folder", title: store.useWorktree ? "New worktree" : "Current checkout")
+            Chip(
+                systemImage: store.useWorktree ? "square.on.square" : "folder",
+                title: store.useWorktree ? "New worktree" : "Current checkout"
+            )
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .disabled(store.currentBranch == nil && store.branches.isEmpty)
     }
 }
 
@@ -349,10 +408,14 @@ private struct ModelPicker: View {
     @ObservedObject var store: ChatStore
     var onClose: () -> Void
 
-    @State private var providerId: String = ""
+    @State private var providerId = ""
     @State private var query = ""
-    @State private var hovered: String?
+    @State private var highlighted: String?
     @FocusState private var searchFocused: Bool
+    @Namespace private var selection
+
+    private let rowHeight: CGFloat = 30
+    private let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
     private var visibleModels: [ModelChoice] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -366,126 +429,177 @@ private struct ModelPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                IconButton(systemImage: "chevron.left", size: 13, help: "Close") { onClose() }
+            HStack(spacing: 2) {
                 ForEach(store.catalog.providers) { provider in
                     Button {
-                        providerId = provider.id
-                        query = ""
+                        show(provider: provider.id)
                     } label: {
-                        ProviderIcon(provider: provider.id, size: 18)
-                            .frame(width: 38, height: 34)
-                            .background(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(Color.white.opacity(provider.id == providerId ? 0.12 : 0))
-                            )
+                        ProviderIcon(provider: provider.id, size: 14)
+                            .frame(width: 32, height: 26)
+                            .background {
+                                if provider.id == providerId && query.isEmpty {
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(Theme.selected)
+                                        .matchedGeometryEffect(id: "provider", in: selection)
+                                }
+                            }
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(provider.name)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(8)
+            .padding(.horizontal, 6)
+            .padding(.top, 6)
 
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText)
-                TextField("", text: $query, prompt: Text("Search models…").foregroundStyle(Theme.tertiaryText))
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.tertiary)
+                TextField("", text: $query, prompt: Text("Search models…").foregroundStyle(Theme.tertiary))
                     .textFieldStyle(.plain)
-                    .font(.system(size: 15))
+                    .font(.system(size: 13))
                     .focused($searchFocused)
                     .onSubmit {
-                        if let first = visibleModels.first { choose(first) }
+                        let models = visibleModels
+                        if let pick = models.first(where: { $0.id == highlighted }) ?? models.first { choose(pick) }
                     }
+                    .onKeyPress(.downArrow) { move(1); return .handled }
+                    .onKeyPress(.upArrow) { move(-1); return .handled }
+                    .onKeyPress(.tab) { cycleProvider(); return .handled }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
 
-            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
+            Rectangle().fill(Theme.hairline).frame(height: 1)
 
-            ScrollView {
-                VStack(spacing: 2) {
-                    ForEach(visibleModels) { model in row(model) }
-                    if visibleModels.isEmpty {
-                        Text("No models")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.tertiaryText)
-                            .padding(.vertical, 16)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 1) {
+                        ForEach(visibleModels) { model in row(model).id(model.id) }
+                        if visibleModels.isEmpty {
+                            Text("No models")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(Theme.tertiary)
+                                .frame(height: rowHeight)
+                        }
                     }
+                    .padding(5)
                 }
-                .padding(6)
+                .frame(height: min(CGFloat(max(visibleModels.count, 1)) * (rowHeight + 1) + 9, 228))
+                .onChange(of: highlighted) { _, id in
+                    if let id { proxy.scrollTo(id) }
+                }
             }
-            .frame(height: min(CGFloat(max(visibleModels.count, 1)) * 42 + 12, 300))
 
             if let model = store.model, !model.efforts.isEmpty {
-                Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
-                HStack(spacing: 4) {
-                    Text("Reasoning")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.secondaryText)
-                        .padding(.trailing, 4)
+                Rectangle().fill(Theme.hairline).frame(height: 1)
+                HStack(spacing: 1) {
                     ForEach(model.efforts) { option in
                         Button {
-                            store.effort = option.id
+                            withAnimation(Motion.pop) { store.effort = option.id }
                         } label: {
                             Text(option.label)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(store.effort == option.id ? Theme.primaryText : Theme.secondaryText)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(Color.white.opacity(store.effort == option.id ? 0.14 : 0))
-                                )
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(store.effort == option.id ? Theme.text : Theme.secondary)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .padding(.horizontal, 7)
+                                .frame(height: 22)
+                                .background {
+                                    if store.effort == option.id {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Color.white.opacity(0.13))
+                                            .matchedGeometryEffect(id: "effort", in: selection)
+                                    }
+                                }
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
+                    Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 6)
+                .transition(.opacity)
             }
         }
-        .frame(width: 380)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.1)))
-        .shadow(color: .black.opacity(0.4), radius: 20, y: 8)
+        .frame(width: 288)
+        .background(.ultraThinMaterial, in: shape)
+        .background(Theme.chip.opacity(0.82), in: shape)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+        .shadow(color: .black.opacity(0.45), radius: 22, y: 10)
+        .animation(Motion.layout, value: providerId)
+        .animation(Motion.layout, value: query)
+        .animation(Motion.layout, value: store.model)
         .onAppear {
             providerId = store.model?.provider ?? store.catalog.providers.first?.id ?? ""
+            highlighted = store.model?.id
             DispatchQueue.main.async { searchFocused = true }
         }
+        .onChange(of: query) { _, _ in highlighted = visibleModels.first?.id }
     }
 
     private func row(_ model: ModelChoice) -> some View {
         let selected = model.id == store.model?.id
-        let favorite = store.catalog.favorites.contains(model.id)
+        let isHighlighted = model.id == highlighted
         return Button { choose(model) } label: {
-            HStack(spacing: 10) {
-                ProviderIcon(provider: model.provider, size: 16)
+            HStack(spacing: 8) {
+                ProviderIcon(provider: model.provider, size: 13)
                 Text(model.name)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.primaryText)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
                 if model.id == store.catalog.defaultModel?.id {
                     Text("Default")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.secondaryText)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.tertiary)
                 }
-                Spacer()
-                if selected { Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)) }
-                Image(systemName: favorite ? "star.fill" : "star")
-                    .font(.system(size: 12))
-                    .foregroundStyle(favorite ? Color.yellow.opacity(0.85) : Theme.tertiaryText)
-                    .opacity(favorite || hovered == model.id ? 1 : 0)
+                Spacer(minLength: 4)
+                if store.catalog.favorites.contains(model.id) {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(Theme.tertiary)
+                }
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(Theme.text)
+                }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 40)
+            .padding(.horizontal, 9)
+            .frame(height: rowHeight)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.white.opacity(selected ? 0.12 : (hovered == model.id ? 0.07 : 0)))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isHighlighted ? Theme.selected : .clear)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 ? model.id : (hovered == model.id ? nil : hovered) }
+        .onHover { if $0 { highlighted = model.id } }
+        .animation(Motion.quick, value: isHighlighted)
+    }
+
+    private func show(provider id: String) {
+        query = ""
+        providerId = id
+        let models = store.catalog.providers.first { $0.id == id }?.models ?? []
+        highlighted = models.first { $0.id == store.model?.id }?.id ?? models.first?.id
+    }
+
+    private func cycleProvider() {
+        let ids = store.catalog.providers.map(\.id)
+        guard let index = ids.firstIndex(of: providerId), !ids.isEmpty else { return }
+        show(provider: ids[(index + 1) % ids.count])
+    }
+
+    private func move(_ delta: Int) {
+        let models = visibleModels
+        guard !models.isEmpty else { return }
+        let current = models.firstIndex { $0.id == highlighted } ?? (delta > 0 ? -1 : models.count)
+        highlighted = models[min(max(current + delta, 0), models.count - 1)].id
     }
 
     private func choose(_ model: ModelChoice) {
@@ -498,30 +612,20 @@ private struct ModelPicker: View {
 
 struct ProviderIcon: View {
     let provider: String
-    var size: CGFloat = 16
+    var size: CGFloat = 14
 
     var body: some View {
-        switch provider {
-        case "claudeAgent":
-            Image(systemName: "asterisk")
-                .font(.system(size: size, weight: .heavy))
-                .foregroundStyle(Theme.claude)
-        case "codex":
-            Image(systemName: "hexagon")
-                .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(Theme.primaryText)
-        case "antigravity":
-            Image(systemName: "sparkle")
-                .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(Color(red: 0.45, green: 0.65, blue: 1.0))
-        case "opencode":
-            Image(systemName: "chevron.left.forwardslash.chevron.right")
-                .font(.system(size: size * 0.85, weight: .semibold))
-                .foregroundStyle(Theme.primaryText)
-        default:
+        if let image = ProviderLogo.image(for: provider) {
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: size, height: size)
+        } else {
             Image(systemName: "cpu")
-                .font(.system(size: size, weight: .regular))
-                .foregroundStyle(Theme.primaryText)
+                .font(.system(size: size * 0.9))
+                .foregroundStyle(Theme.secondary)
+                .frame(width: size, height: size)
         }
     }
 }
@@ -530,33 +634,50 @@ private struct Chip: View {
     let systemImage: String
     let title: String
     var showsChevron = true
+    @State private var hovering = false
+    private let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 5) {
             Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Theme.secondary)
             Text(title)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.text)
                 .lineLimit(1)
+                .truncationMode(.middle)
             if showsChevron {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .bold))
-                    .padding(.leading, 2)
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(Theme.tertiary)
+                    .padding(.leading, 1)
             }
         }
-        .foregroundStyle(Theme.primaryText)
-        .padding(.horizontal, 12)
-        .frame(height: 32)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .background(Theme.chipFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.08)))
-        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+        .padding(.horizontal, 9)
+        .frame(height: 24)
+        .background(Theme.chip.opacity(0.96), in: shape)
+        .overlay(shape.fill(Color.white.opacity(hovering && showsChevron ? 0.06 : 0)))
+        .overlay(shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+        .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+        .contentShape(shape)
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
+    }
+}
+
+/// Shrinks slightly while pressed.
+private struct PressScale: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .animation(Motion.quick, value: configuration.isPressed)
     }
 }
 
 private struct IconButton: View {
     let systemImage: String
-    var size: CGFloat = 14
+    var size: CGFloat = 12
     let help: String
     let action: () -> Void
     @State private var hovering = false
@@ -565,28 +686,42 @@ private struct IconButton: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: size, weight: .medium))
-                .foregroundStyle(Theme.primaryText.opacity(0.85))
-                .frame(width: 34, height: 34)
-                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(hovering ? Theme.hover : .clear))
+                .foregroundStyle(hovering ? Theme.text : Theme.secondary)
+                .frame(width: 26, height: 26)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(hovering ? Theme.hover : .clear))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
         .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
         .help(help)
     }
 }
 
-private struct StatusLine: View {
+/// Secondary text with a highlight sweeping across it while the agent works.
+private struct ShimmerText: View {
     let text: String
+    @State private var phase: CGFloat = -0.6
 
     var body: some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small).scaleEffect(0.8)
-            Text(text)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.secondaryText)
-                .monospacedDigit()
-        }
+        Text(text)
+            .monospacedDigit()
+            .foregroundStyle(Theme.tertiary)
+            .overlay {
+                GeometryReader { geo in
+                    LinearGradient(
+                        colors: [.clear, .white.opacity(0.9), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: max(geo.size.width * 0.6, 40))
+                    .offset(x: geo.size.width * phase)
+                }
+                .mask(Text(text).monospacedDigit())
+            }
+            .onAppear {
+                withAnimation(.linear(duration: 1.15).repeatForever(autoreverses: false)) { phase = 1.1 }
+            }
     }
 }
 
@@ -596,18 +731,18 @@ private struct MessageRow: View {
     var body: some View {
         if message.role == "user" {
             HStack {
-                Spacer(minLength: 90)
+                Spacer(minLength: 70)
                 Text(message.text)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.primaryText)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(Theme.text)
                     .textSelection(.enabled)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.08)))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.white.opacity(0.075)))
             }
         } else {
             MarkdownText(text: message.text)
-                .foregroundStyle(Theme.primaryText)
+                .foregroundStyle(Theme.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

@@ -3,13 +3,16 @@ import SwiftUI
 
 /// A Spotlight-style panel: floats above every app, joins every Space and full-screen
 /// app, and takes keyboard focus without activating this app or raising other windows.
+///
+/// The panel is a fixed, fully transparent canvas. The SwiftUI content sits at its top and
+/// animates freely inside it, so growing into a chat never resizes the window.
 final class QuickChatPanel: NSPanel {
     var onCancel: (() -> Void)?
     var onResignKey: (() -> Void)?
 
     init() {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: QuickChatView.width, height: 120),
+            contentRect: NSRect(x: 0, y: 0, width: QuickChatView.width, height: QuickChatController.canvasHeight),
             styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -22,9 +25,9 @@ final class QuickChatPanel: NSPanel {
         hasShadow = false // the SwiftUI content draws its own shadows
         appearance = NSAppearance(named: .darkAqua)
         hidesOnDeactivate = false
-        isMovableByWindowBackground = true
+        isMovableByWindowBackground = false
         isReleasedWhenClosed = false
-        animationBehavior = .utilityWindow
+        animationBehavior = .none // SwiftUI animates the content instead
     }
 
     override var canBecomeKey: Bool { true }
@@ -42,25 +45,24 @@ final class QuickChatPanel: NSPanel {
 
 @MainActor
 final class QuickChatController {
+    static let canvasHeight: CGFloat = 640
+
     let store: ChatStore
     private let panel = QuickChatPanel()
     private var hosting: NSHostingView<AnyView>!
-    private var contentHeight: CGFloat = 120
+    /// Invalidates a pending order-out when the bar is shown again mid-animation.
+    private var generation = 0
 
     init(store: ChatStore) {
         self.store = store
-        let root = QuickChatView(
-            store: store,
-            onHeightChange: { [weak self] height in self?.resize(to: height) },
-            onDismiss: { [weak self] in self?.hide() }
-        )
+        let root = QuickChatView(store: store, onDismiss: { [weak self] in self?.hide() })
         hosting = NSHostingView(rootView: AnyView(root))
         hosting.sizingOptions = []
         panel.contentView = hosting
         panel.onCancel = { [weak self] in
             guard let self else { return }
             if self.store.modelPickerOpen {
-                self.store.modelPickerOpen = false
+                withAnimation(Motion.out) { self.store.modelPickerOpen = false }
                 self.store.focusRequests.send()
             } else {
                 self.hide()
@@ -69,47 +71,46 @@ final class QuickChatController {
         panel.onResignKey = { [weak self] in self?.hide() }
     }
 
-    var isVisible: Bool { panel.isVisible }
-
     func toggle() {
-        isVisible ? hide() : show()
+        store.presented ? hide() : show()
     }
 
     func show() {
-        if !store.hasConversation { store.refreshBranches() }
-        positionOnActiveScreen()
+        generation += 1
+        if !panel.isVisible {
+            if !store.hasConversation { store.refreshBranches() }
+            positionOnActiveScreen()
+        }
         panel.makeKeyAndOrderFront(nil)
         store.focusRequests.send()
+        // Next runloop turn, so the first frame is drawn in its hidden state and can animate in.
+        DispatchQueue.main.async {
+            withAnimation(Motion.pop) { self.store.presented = true }
+        }
     }
 
     func hide() {
-        guard panel.isVisible else { return }
-        store.modelPickerOpen = false
-        panel.orderOut(nil)
+        guard panel.isVisible, store.presented else { return }
+        generation += 1
+        let pending = generation
+        withAnimation(Motion.out) {
+            store.presented = false
+            store.modelPickerOpen = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Motion.outDuration) { [weak self] in
+            guard let self, self.generation == pending else { return }
+            self.panel.orderOut(nil)
+        }
     }
 
-    /// Centered horizontally, top edge a fifth of the way down the screen the mouse is on.
+    /// Centered horizontally, with the bar a fifth of the way down the screen the mouse is on.
     private func positionOnActiveScreen() {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         guard let visible = screen?.visibleFrame else { return }
         let width = QuickChatView.width
         let top = visible.maxY - visible.height * 0.2 + QuickChatView.outerPadding
-        let frame = NSRect(x: visible.midX - width / 2, y: top - contentHeight, width: width, height: contentHeight)
-        panel.setFrame(frame, display: true)
-    }
-
-    /// Keeps the top edge fixed while the SwiftUI content grows or shrinks.
-    private func resize(to height: CGFloat) {
-        let height = ceil(max(height, 40))
-        guard abs(height - contentHeight) > 0.5 || panel.frame.height != height else { return }
-        contentHeight = height
-        var frame = panel.frame
-        let top = frame.maxY
-        frame.size.height = height
-        frame.size.width = QuickChatView.width
-        frame.origin.y = top - height
-        panel.setFrame(frame, display: true, animate: false)
-        panel.invalidateShadow()
+        let height = min(Self.canvasHeight, top - visible.minY)
+        panel.setFrame(NSRect(x: visible.midX - width / 2, y: top - height, width: width, height: height), display: true)
     }
 }

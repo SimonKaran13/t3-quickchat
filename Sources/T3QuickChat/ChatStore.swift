@@ -1,6 +1,17 @@
 import AppKit
 import Combine
 import Foundation
+import SwiftUI
+
+enum Motion {
+    /// Things popping in: the bar, the model picker, buttons.
+    static let pop = Animation.spring(response: 0.22, dampingFraction: 0.8)
+    /// Size changes: the card growing into a chat, new messages.
+    static let layout = Animation.spring(response: 0.3, dampingFraction: 0.86)
+    static let quick = Animation.easeOut(duration: 0.1)
+    static let out = Animation.easeIn(duration: 0.09)
+    static let outDuration = 0.1
+}
 
 enum T3App {
     static func url(named name: String) -> URL? {
@@ -43,6 +54,8 @@ final class ChatStore: ObservableObject {
     @Published private(set) var currentBranch: String?
     @Published private(set) var branches: [String] = []
     @Published var modelPickerOpen = false
+    /// Drives the show/hide animation; the panel itself is ordered in and out around it.
+    @Published var presented = false
     let machineName = Host.current().localizedName ?? "This Mac"
 
     /// Bumped whenever the panel opens so the view can focus the composer.
@@ -117,8 +130,10 @@ final class ChatStore: ObservableObject {
         guard !text.isEmpty, phase != .sending else { return }
         draft = ""
         pendingUserText = text
-        messages.append(T3Message(id: "local-\(UUID().uuidString)", role: "user", text: text, runId: nil))
-        phase = .sending
+        withAnimation(Motion.layout) {
+            messages.append(T3Message(id: "m\(messages.count)", role: "user", text: text, runId: nil))
+            phase = .sending
+        }
 
         Task {
             do {
@@ -157,9 +172,11 @@ final class ChatStore: ObservableObject {
         threadLink = nil
         threadTitle = nil
         pendingUserText = nil
-        messages = []
+        withAnimation(Motion.layout) {
+            messages = []
+            phase = .idle
+        }
         draft = ""
-        phase = .idle
         workingSince = nil
         focusRequests.send()
     }
@@ -219,7 +236,12 @@ final class ChatStore: ObservableObject {
                 visible.append(T3Message(id: "pending", role: "user", text: pending, runId: nil))
             }
         }
-        if visible != messages { messages = visible }
+        // Ids follow position so a message keeps its identity (and doesn't re-animate)
+        // when the server's copy replaces the local one.
+        visible = visible.enumerated().map { T3Message(id: "m\($0.offset)", role: $0.element.role, text: $0.element.text, runId: $0.element.runId) }
+        if visible != messages {
+            withAnimation(Motion.layout) { messages = visible }
+        }
 
         // Until the server reports our run as the latest one, the thread's status
         // still describes the previous turn.
