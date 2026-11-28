@@ -66,6 +66,8 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
 - `projects[].path`: a folder inside a T3 Code project, or a project id. The first one is the default.
 - `provider` / `model`: optional. Set both or neither; otherwise the project's default model is used.
 - `hotkey`: modifiers `cmd`, `option`, `ctrl`, `shift` plus a key (`space`, letters, digits, `f1`…).
+  If the shortcut does nothing, another app already owns it and macOS doesn't report the clash.
+  Raycast takes ⌥Space by default, for example. Pick another, such as `ctrl+space`.
 
 ## How it works
 
