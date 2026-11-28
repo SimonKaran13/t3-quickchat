@@ -244,30 +244,18 @@ struct QuickChatView: View {
                 plusMenu
                 Spacer()
                 modelPill
-                ZStack {
-                    if canSend {
-                        Button(action: store.submit) {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 11.5, weight: .bold))
-                                .foregroundStyle(.black)
-                                .frame(width: 24, height: 24)
-                                .background(Circle().fill(.white))
-                        }
-                        .buttonStyle(PressScale())
-                        .help("Send (Return)")
-                        .transition(.scale(scale: 0.4).combined(with: .opacity))
-                    } else {
-                        IconButton(systemImage: "mic", size: 13, help: "Dictate") {
-                            composerFocused = true
-                            DispatchQueue.main.async {
-                                NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil)
-                            }
-                        }
-                        .transition(.scale(scale: 0.4).combined(with: .opacity))
-                    }
+                Button(action: store.submit) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(canSend ? Color.black : Theme.tertiary)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(canSend ? Color.white : Color.white.opacity(0.08)))
                 }
+                .buttonStyle(PressScale())
+                .disabled(!canSend)
+                .help("Send (Return)")
                 .frame(width: 28, height: 28)
-                .animation(Motion.pop, value: canSend)
+                .animation(Motion.quick, value: canSend)
             }
             .padding(.horizontal, 10)
             .padding(.top, 9)
