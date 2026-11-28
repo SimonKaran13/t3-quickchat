@@ -36,7 +36,7 @@ bar), and for git projects the branch and **Current checkout** vs **New worktree
 where the branch becomes the worktree's base). The model pill opens a picker with your T3 Code
 model catalog, favorites, and reasoning effort, read from `~/.t3/userdata`.
 
-The project a new thread starts in is picked with the folder chip. When an agent stops to ask a
+When an agent stops to ask a
 question or request approval, the bar links you to T3 Code to answer.
 
 ## Configure
