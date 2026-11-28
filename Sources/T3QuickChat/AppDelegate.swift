@@ -1,0 +1,143 @@
+import AppKit
+import ServiceManagement
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var config = QuickChatConfig.load()
+    private var store: ChatStore!
+    private var controller: QuickChatController!
+    private var hotKey: GlobalHotKey?
+    private var statusItem: NSStatusItem!
+    private var hotKeyMenuItem: NSMenuItem!
+    private var launchAtLoginItem: NSMenuItem!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        NSApp.mainMenu = Self.makeMainMenu()
+
+        store = ChatStore(config: config)
+        controller = QuickChatController(store: store)
+
+        setUpStatusItem()
+        registerHotKey()
+
+        // Debug aid: T3QC_AUTOSUBMIT="prompt" opens the bar and sends a prompt on launch.
+        if let prompt = ProcessInfo.processInfo.environment["T3QC_AUTOSUBMIT"], !prompt.isEmpty {
+            controller.show()
+            store.draft = prompt
+            store.submit()
+        } else if !UserDefaults.standard.bool(forKey: "launchedBefore") {
+            // Open once on first launch so it's obvious the app is running.
+            UserDefaults.standard.set(true, forKey: "launchedBefore")
+            controller.show()
+        }
+    }
+
+    // MARK: Hotkey
+
+    private func registerHotKey() {
+        hotKey = nil
+        hotKey = GlobalHotKey(shortcut: config.hotkey) { [weak self] in
+            self?.controller.toggle()
+        }
+        let display = GlobalHotKey.display(config.hotkey)
+        if hotKey == nil {
+            hotKeyMenuItem.title = "Shortcut \(display) unavailable (edit config)"
+            NSLog("t3-quickchat: couldn't register shortcut \(config.hotkey); another app may own it.")
+        } else {
+            hotKeyMenuItem.title = "Open Quick Chat  \(display)"
+        }
+    }
+
+    // MARK: Menu bar
+
+    private func setUpStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = statusItem.button {
+            button.image = NSImage(systemSymbolName: "bubble.left.and.text.bubble.right", accessibilityDescription: "T3 Quick Chat")
+            button.image?.isTemplate = true
+        }
+
+        let menu = NSMenu()
+        hotKeyMenuItem = NSMenuItem(title: "Open Quick Chat", action: #selector(openPanel), keyEquivalent: "")
+        menu.addItem(hotKeyMenuItem)
+        menu.addItem(NSMenuItem(title: "Open T3 Code", action: #selector(openT3), keyEquivalent: ""))
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Edit Config…", action: #selector(editConfig), keyEquivalent: ","))
+        menu.addItem(NSMenuItem(title: "Reload Config", action: #selector(reloadConfig), keyEquivalent: "r"))
+        launchAtLoginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        menu.addItem(launchAtLoginItem)
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Quit T3 Quick Chat", action: #selector(quit), keyEquivalent: "q"))
+        for item in menu.items { item.target = self }
+        menu.delegate = self
+        statusItem.menu = menu
+    }
+
+    @objc private func openPanel() { controller.show() }
+
+    @objc private func openT3() {
+        T3App.launch(named: config.t3AppName)
+    }
+
+    @objc private func editConfig() {
+        config.save() // make sure the file exists with every key spelled out
+        NSWorkspace.shared.open(QuickChatConfig.fileURL)
+    }
+
+    @objc private func reloadConfig() {
+        config = QuickChatConfig.load()
+        store.apply(config: config)
+        registerHotKey()
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled {
+                try service.unregister()
+            } else {
+                try service.register()
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Couldn't change Launch at Login"
+            alert.informativeText = "\(error.localizedDescription)\n\nThis only works when running the bundled app (scripts/build-app.sh)."
+            alert.runModal()
+        }
+    }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    /// Accessory apps show no menu bar, but text fields still need the Edit menu's key
+    /// equivalents for copy, paste, undo and select all.
+    private static func makeMainMenu() -> NSMenu {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(redo)
+        edit.addItem(.separator())
+        edit.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        edit.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        edit.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        edit.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editItem.submenu = edit
+        main.addItem(editItem)
+        return main
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    func menuWillOpen(_ menu: NSMenu) {
+        launchAtLoginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+}

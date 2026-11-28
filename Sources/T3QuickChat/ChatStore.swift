@@ -1,0 +1,186 @@
+import AppKit
+import Combine
+import Foundation
+
+enum T3App {
+    static func url(named name: String) -> URL? {
+        ["/Applications", ("~/Applications" as NSString).expandingTildeInPath]
+            .map { URL(fileURLWithPath: "\($0)/\(name).app") }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    static func launch(named name: String) {
+        guard let url = url(named: name) else { return }
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    }
+}
+
+@MainActor
+final class ChatStore: ObservableObject {
+    enum Phase: Equatable {
+        case idle
+        case sending
+        case working
+        case needsInput
+        case failed(String)
+    }
+
+    @Published var draft = ""
+    @Published private(set) var messages: [T3Message] = []
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var threadTitle: String?
+    @Published private(set) var threadLink: String?
+    @Published var project: QuickChatProject
+    @Published private(set) var config: QuickChatConfig
+    @Published private(set) var workingSince: Date?
+
+    /// Bumped whenever the panel opens so the view can focus the composer.
+    let focusRequests = PassthroughSubject<Void, Never>()
+
+    private var client: T3Client
+    private var threadId: String?
+    private var pendingUserText: String?
+    private var pollTask: Task<Void, Never>?
+
+    init(config: QuickChatConfig) {
+        self.config = config
+        client = T3Client(path: config.t3Path)
+        project = config.projects[0]
+    }
+
+    var hasConversation: Bool { threadId != nil || !messages.isEmpty || phase != .idle }
+
+    var isBusy: Bool { phase == .sending || phase == .working }
+
+    func apply(config: QuickChatConfig) {
+        self.config = config
+        client = T3Client(path: config.t3Path)
+        if !config.projects.contains(project) { project = config.projects[0] }
+    }
+
+    func submit() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, phase != .sending else { return }
+        draft = ""
+        pendingUserText = text
+        messages.append(T3Message(id: "local-\(UUID().uuidString)", role: "user", text: text, runId: nil))
+        phase = .sending
+
+        Task {
+            do {
+                let runId: String?
+                if let threadId {
+                    runId = try await client.send(threadId: threadId, message: text)
+                } else {
+                    let launch = try await client.startThread(
+                        project: project, message: text, provider: config.provider, model: config.model
+                    )
+                    threadId = launch.threadId
+                    threadLink = launch.link
+                    threadTitle = launch.title
+                    runId = launch.runId
+                }
+                phase = .working
+                workingSince = Date()
+                startPolling(runId: runId)
+            } catch {
+                phase = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func newChat() {
+        pollTask?.cancel()
+        pollTask = nil
+        threadId = nil
+        threadLink = nil
+        threadTitle = nil
+        pendingUserText = nil
+        messages = []
+        draft = ""
+        phase = .idle
+        workingSince = nil
+        focusRequests.send()
+    }
+
+    /// Hands the thread to the desktop app, or just brings the app forward when there's no thread yet.
+    func openInT3() {
+        let appURL = T3App.url(named: config.t3AppName)
+        guard let link = threadLink, let url = URL(string: link) else {
+            T3App.launch(named: config.t3AppName)
+            return
+        }
+        if let appURL {
+            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - Polling
+
+    private static let terminalStatuses: Set<String> = ["completed", "failed", "cancelled", "interrupted", "rolled_back", "idle"]
+
+    private func startPolling(runId: String?) {
+        pollTask?.cancel()
+        guard let threadId else { return }
+        pollTask = Task { [weak self] in
+            var consecutiveErrors = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                do {
+                    let snapshot = try await self.client.show(threadId: threadId)
+                    if Task.isCancelled { return }
+                    consecutiveErrors = 0
+                    if self.applySnapshot(snapshot, expectedRunId: runId) { return }
+                } catch {
+                    consecutiveErrors += 1
+                    if consecutiveErrors >= 5 {
+                        self.phase = .failed(error.localizedDescription)
+                        return
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 800_000_000)
+            }
+        }
+    }
+
+    /// Returns true when the run has settled and polling can stop.
+    private func applySnapshot(_ snapshot: T3ThreadSnapshot, expectedRunId: String?) -> Bool {
+        if let title = snapshot.title, !title.isEmpty { threadTitle = title }
+        if let link = snapshot.link { threadLink = link }
+
+        var visible = snapshot.messages.filter { $0.role != "system" && !$0.text.isEmpty }
+        if let pending = pendingUserText {
+            if visible.contains(where: { $0.role == "user" && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == pending }) {
+                pendingUserText = nil
+            } else {
+                visible.append(T3Message(id: "pending", role: "user", text: pending, runId: nil))
+            }
+        }
+        if visible != messages { messages = visible }
+
+        // Until the server reports our run as the latest one, the thread's status
+        // still describes the previous turn.
+        let isOurRun = expectedRunId == nil || snapshot.latestRunId == expectedRunId
+        guard isOurRun else { return false }
+
+        if snapshot.status == "waiting" || snapshot.pendingRequestCount > 0 {
+            phase = .needsInput
+            workingSince = nil
+            return true
+        }
+        if Self.terminalStatuses.contains(snapshot.status) {
+            switch snapshot.status {
+            case "completed", "idle":
+                phase = .idle
+            default:
+                phase = .failed(snapshot.error ?? "The run ended with status \"\(snapshot.status)\".")
+            }
+            workingSince = nil
+            return true
+        }
+        phase = .working
+        return false
+    }
+}
