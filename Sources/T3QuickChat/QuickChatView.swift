@@ -68,12 +68,15 @@ struct QuickChatView: View {
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 14)
-                    // The picker drops over this row, so the chips step aside while it's open.
-                    .opacity(store.modelPickerOpen ? 0 : 1)
+                    // The picker and the suggestion menu drop over this row, so the chips step aside.
+                    .opacity(store.modelPickerOpen || store.commandTrigger != nil ? 0 : 1)
                     .transition(.opacity.combined(with: .offset(y: -6)))
                 }
                 if store.modelPickerOpen {
                     ModelPicker(store: store) { closePicker() }
+                        .transition(.scale(scale: 0.97, anchor: .top).combined(with: .opacity))
+                } else if store.commandTrigger != nil {
+                    CommandMenu(store: store)
                         .transition(.scale(scale: 0.97, anchor: .top).combined(with: .opacity))
                 }
             }
@@ -91,6 +94,7 @@ struct QuickChatView: View {
             if store.modelPickerOpen { closePicker() } else { onDismiss() }
         })
         .animation(Motion.layout, value: store.hasConversation)
+        .animation(Motion.pop, value: store.commandTrigger != nil)
         .animation(Motion.layout, value: store.isGitProject)
     }
 
@@ -199,7 +203,11 @@ struct QuickChatView: View {
                             ModelSwitchDivider(text: change)
                                 .transition(.opacity)
                         }
-                        MessageRow(message: message, attachments: store.sentAttachments[index(of: message)] ?? [])
+                        MessageRow(
+                            message: message,
+                            attachments: store.sentAttachments[index(of: message)] ?? [],
+                            skills: store.knownSkillNames
+                        )
                             .transition(.opacity.combined(with: .offset(y: 8)))
                     }
                     statusRow
@@ -290,6 +298,25 @@ struct QuickChatView: View {
                 }
                 .transition(.opacity)
             }
+            if store.freshSessionArmed {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 10.5, weight: .medium))
+                    Text("The next message starts a fresh session")
+                        .font(.system(size: 11.5))
+                    Button {
+                        withAnimation(Motion.layout) { store.freshSessionArmed = false }
+                    } label: {
+                        Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Keep the current session")
+                }
+                .foregroundStyle(Theme.secondary)
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .transition(.opacity)
+            }
             if let notice = store.attachmentNotice {
                 Text(notice)
                     .font(.system(size: 11.5))
@@ -319,7 +346,7 @@ struct QuickChatView: View {
                 }
             }
             .padding(.horizontal, 18)
-            .padding(.top, images.isEmpty && store.attachmentNotice == nil ? 15 : 10)
+            .padding(.top, images.isEmpty && store.attachmentNotice == nil && !store.freshSessionArmed ? 15 : 10)
 
             HStack(spacing: 6) {
                 IconButton(systemImage: "plus", size: 14, help: "Attach files (or paste, or drop them here)", action: onAttach)
@@ -600,6 +627,7 @@ private struct ShimmerText: View {
 private struct MessageRow: View {
     let message: T3Message
     var attachments: [ComposerAttachment] = []
+    var skills: Set<String> = []
 
     var body: some View {
         if message.role == "user" {
@@ -610,7 +638,7 @@ private struct MessageRow: View {
                     }
                 }
                 if !message.text.isEmpty {
-                    Text(ReferenceText.attributed(message.text))
+                    Text(ReferenceText.attributed(message.text, skills: skills))
                         .font(.system(size: 13.5))
                         .foregroundStyle(Theme.text)
                         .textSelection(.enabled)

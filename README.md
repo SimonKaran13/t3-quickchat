@@ -62,6 +62,24 @@ model as images (GIF, JPEG, PNG and WebP as they are, anything else converted to
 10 MB each). Other files are stored by T3 Code and handed to the agent by path (up to 50 MB
 each). A message can be attachments alone.
 
+### Commands, skills and files
+
+Type one of T3 Code's triggers and a suggestion menu opens under the bar. **↑ / ↓** move,
+**Return** or **Tab** picks, **Esc** closes it.
+
+- **`/`** lists `/model` (opens the model picker), the selected provider's commands such as
+  `/compact`, and its skills as `/skill:name`. Inside a chat, `/clear` makes the next message
+  start a fresh session. Provider commands and `/clear` only appear at the start of a message.
+- **`$`** searches the provider's skills. A picked skill becomes a chip (`$name` in the text).
+- **`@`** searches the project's files and folders. A picked one becomes a chip, sent as a
+  link to its path the way T3 Code does.
+
+Commands and skills come from the provider of the selected model, including the ones the
+selected project adds; T3 Code scans the project's folder the first time you ask.
+
+Not in the bar: `@` mentions of other threads, machines and models, `#` pull requests, and
+the `/side` and `/btw` side chat.
+
 ### Model picker
 
 The model pill opens T3 Code's model picker, rebuilt natively and fed by the running server:
@@ -143,6 +161,9 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
   bar then falls back to the model manifest and settings T3 Code keeps in `~/.t3/userdata`,
   which list fewer models and can't save favorites, and attachments stop working.
 - `Attachment.swift`: reads files, clipboard images and drops into attachments.
+- `ComposerCommands.swift` / `CommandMenuView.swift`: trigger detection, T3 Code's search
+  ranking, and the suggestion menu. File search is `projects.searchEntries`, which adds the
+  `filesystem:read` scope to the session.
 - `ComposerEditor.swift`: the message field, an `NSTextView` whose inline chips are text
   attachments, kept in step with the draft's reference markup.
 - `ModelPickerView.swift`: the picker.

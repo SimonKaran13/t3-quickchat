@@ -48,16 +48,27 @@ enum ContextReference {
     }
 }
 
-/// The inline chip for one attachment.
+/// An inline chip: an attachment, a mentioned file or folder, or a skill. `markup` is what
+/// it stands for in the message text.
 final class ChipAttachment: NSTextAttachment {
-    let contextId: String
     let markup: String
 
-    init(_ attachment: ComposerAttachment) {
-        contextId = attachment.contextId
-        markup = attachment.markup
+    convenience init(_ attachment: ComposerAttachment) {
+        self.init(markup: attachment.markup, title: attachment.name, symbol: attachment.isImage ? "photo" : "doc.text", thumbnail: attachment.thumbnail)
+    }
+
+    convenience init(mention path: String, isDirectory: Bool) {
+        self.init(markup: ComposerMarkup.fileLink(path: path), title: (path as NSString).lastPathComponent, symbol: isDirectory ? "folder" : "doc")
+    }
+
+    convenience init(skill name: String, displayName: String) {
+        self.init(markup: ComposerMarkup.skill(name: name), title: displayName, symbol: "wand.and.stars")
+    }
+
+    init(markup: String, title: String, symbol: String, thumbnail: NSImage? = nil) {
+        self.markup = markup
         super.init(data: nil, ofType: nil)
-        let chip = ChipAttachment.render(name: attachment.name, thumbnail: attachment.thumbnail, isImage: attachment.isImage)
+        let chip = ChipAttachment.render(name: title, thumbnail: thumbnail, symbol: symbol)
         image = chip
         bounds = CGRect(x: 0, y: -5, width: chip.size.width, height: chip.size.height)
     }
@@ -65,7 +76,7 @@ final class ChipAttachment: NSTextAttachment {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not coded") }
 
-    private static func render(name: String, thumbnail: NSImage?, isImage: Bool) -> NSImage {
+    private static func render(name: String, thumbnail: NSImage?, symbol: String) -> NSImage {
         let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
         let shown = name.count > 30 ? "\(name.prefix(16))…\(name.suffix(11))" : name
         let text = NSAttributedString(string: shown, attributes: [.font: font, .foregroundColor: NSColor(white: 1, alpha: 0.92)])
@@ -88,8 +99,8 @@ final class ChipAttachment: NSTextAttachment {
                 let source = NSRect(x: (thumbnail.size.width - side) / 2, y: (thumbnail.size.height - side) / 2, width: side, height: side)
                 thumbnail.draw(in: iconRect, from: source, operation: .sourceOver, fraction: 1)
                 NSGraphicsContext.restoreGraphicsState()
-            } else if let symbol = tinted(symbol: isImage ? "photo" : "doc.text", side: iconSide) {
-                symbol.draw(in: iconRect)
+            } else if let icon = tinted(symbol: symbol, side: iconSide) {
+                icon.draw(in: iconRect)
             }
             text.draw(at: NSPoint(x: iconRect.maxX + 5, y: (rect.height - textSize.height) / 2))
             return true
@@ -275,6 +286,7 @@ struct ComposerEditor: NSViewRepresentable {
                 self?.parent.onDropped()
             }
             store.insertChips = { [weak self] attachments in self?.insert(attachments) }
+            store.applyCommand = { [weak self] insertion in self?.apply(insertion) }
             focusSubscription = store.focusRequests.sink { [weak textView] in
                 DispatchQueue.main.async {
                     guard let textView, let window = textView.window else { return }
@@ -291,13 +303,19 @@ struct ComposerEditor: NSViewRepresentable {
             let draft = parent.store.draft
             let content = NSMutableAttributedString(string: draft, attributes: Self.baseAttributes)
             let byContext = Dictionary(parent.store.attachments.map { ($0.contextId, $0) }, uniquingKeysWith: { first, _ in first })
-            for match in ContextReference.matches(in: draft).reversed() {
-                if let attachment = byContext[match.contextId] {
-                    content.replaceCharacters(in: match.range, with: chip(for: attachment))
-                } else {
-                    // The attachment is gone; leave its name as plain text.
-                    content.replaceCharacters(in: match.range, with: NSAttributedString(string: match.label, attributes: Self.baseAttributes))
+            for (range, token) in ComposerMarkup.tokens(in: draft, skills: parent.store.knownSkillNames).reversed() {
+                let replacement: NSAttributedString
+                switch token {
+                case let .attachment(match):
+                    // An attachment that's gone leaves its name as plain text.
+                    replacement = byContext[match.contextId].map(chip(for:))
+                        ?? NSAttributedString(string: match.label, attributes: Self.baseAttributes)
+                case let .file(path):
+                    replacement = chip(ChipAttachment(mention: path, isDirectory: path.hasSuffix("/")))
+                case let .skill(name):
+                    replacement = chip(ChipAttachment(skill: name, displayName: name))
                 }
+                content.replaceCharacters(in: range, with: replacement)
             }
             textView.textStorage?.setAttributedString(content)
             textView.typingAttributes = Self.baseAttributes
@@ -308,9 +326,99 @@ struct ComposerEditor: NSViewRepresentable {
         }
 
         private func chip(for attachment: ComposerAttachment) -> NSAttributedString {
-            let chip = NSMutableAttributedString(attachment: ChipAttachment(attachment))
+            chip(ChipAttachment(attachment))
+        }
+
+        private func chip(_ attachment: ChipAttachment) -> NSAttributedString {
+            let chip = NSMutableAttributedString(attachment: attachment)
             chip.addAttributes(Self.baseAttributes, range: NSRange(location: 0, length: chip.length))
             return chip
+        }
+
+        // MARK: "/" commands, "$" skills, "@" files
+
+        /// The trigger word's range in the text view, while the menu is up.
+        private var triggerRange: NSRange?
+        /// The word the menu was dismissed on with Escape; it stays closed until the word changes.
+        private var dismissed: (location: Int, token: String)?
+
+        private func updateTrigger() {
+            guard let textView else { return }
+            let selection = textView.selectedRange()
+            let string = textView.string as NSString
+            guard selection.length == 0, selection.location <= string.length else {
+                triggerRange = nil
+                publish(nil)
+                return
+            }
+            func breaks(_ unit: unichar) -> Bool {
+                unit == 0xFFFC || (UnicodeScalar(unit).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false)
+            }
+            var start = selection.location
+            while start > 0, !breaks(string.character(at: start - 1)) { start -= 1 }
+            var end = selection.location
+            while end < string.length, !breaks(string.character(at: end)) { end += 1 }
+            let token = string.substring(with: NSRange(location: start, length: selection.location - start))
+            let word = string.substring(with: NSRange(location: start, length: end - start))
+            // "At the start" ignores leading whitespace, as the message is trimmed when sent.
+            let atStart = string.substring(to: start).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+            if let dismissed, dismissed.location != start || dismissed.token != token { self.dismissed = nil }
+            guard dismissed == nil, let trigger = ComposerTrigger.detect(token: token, word: word, atStart: atStart) else {
+                triggerRange = nil
+                publish(nil)
+                return
+            }
+            triggerRange = NSRange(location: start, length: selection.location - start)
+            publish(trigger)
+        }
+
+        /// Tells the store on the next run-loop turn, so it never changes inside a view update.
+        private func publish(_ trigger: ComposerTrigger?) {
+            let store = parent.store
+            DispatchQueue.main.async { store.setTrigger(trigger) }
+        }
+
+        private func dismissMenu() {
+            guard let textView, let range = triggerRange else { return }
+            dismissed = (range.location, (textView.string as NSString).substring(with: range))
+            triggerRange = nil
+            publish(nil)
+        }
+
+        /// Replaces the trigger word with what was picked from the menu.
+        private func apply(_ insertion: CommandInsertion) {
+            guard let textView, let storage = textView.textStorage, var range = triggerRange,
+                  NSMaxRange(range) <= storage.length else { return }
+            let replacement = NSMutableAttributedString()
+            let space = NSAttributedString(string: " ", attributes: Self.baseAttributes)
+            switch insertion {
+            case .remove:
+                break
+            case let .text(text):
+                replacement.append(NSAttributedString(string: text, attributes: Self.baseAttributes))
+            case let .skill(name, displayName):
+                replacement.append(chip(ChipAttachment(skill: name, displayName: displayName)))
+                replacement.append(space)
+            case let .mention(path, isDirectory):
+                replacement.append(chip(ChipAttachment(mention: path, isDirectory: isDirectory)))
+                replacement.append(space)
+            }
+            // A replacement ending in a space takes the place of one already there.
+            if replacement.string.hasSuffix(" "), NSMaxRange(range) < storage.length,
+               (storage.string as NSString).character(at: NSMaxRange(range)) == 0x20 {
+                range.length += 1
+            }
+            triggerRange = nil
+            guard textView.shouldChangeText(in: range, replacementString: replacement.string) else { return }
+            storage.replaceCharacters(in: range, with: replacement)
+            textView.didChangeText()
+            textView.setSelectedRange(NSRange(location: range.location + replacement.length, length: 0))
+            textView.typingAttributes = Self.baseAttributes
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            updateTrigger()
         }
 
         /// Puts chips at the cursor, spaced from the text around them as T3 Code does.
@@ -355,10 +463,32 @@ struct ComposerEditor: NSViewRepresentable {
             textView?.typingAttributes = Self.baseAttributes
             shown = serialize()
             parent.store.draftEdited(shown)
+            updateTrigger()
             reportHeight()
         }
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            // While the suggestion menu is up, the arrows, Return, Tab and Escape drive it.
+            if parent.store.commandTrigger != nil {
+                switch selector {
+                case #selector(NSResponder.moveUp(_:)):
+                    parent.store.moveCommandHighlight(-1)
+                    return true
+                case #selector(NSResponder.moveDown(_:)):
+                    parent.store.moveCommandHighlight(1)
+                    return true
+                case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)):
+                    if let item = parent.store.highlightedCommand {
+                        parent.store.selectCommand(item)
+                        return true
+                    }
+                case #selector(NSResponder.cancelOperation(_:)):
+                    dismissMenu()
+                    return true
+                default:
+                    break
+                }
+            }
             switch selector {
             case #selector(NSResponder.insertNewline(_:)):
                 // Shift-Return makes a new line; Option-Return already arrives as its own command.
@@ -390,21 +520,27 @@ struct ComposerEditor: NSViewRepresentable {
     }
 }
 
-/// Message text for the transcript, with each attachment reference shown as a named tag.
+/// Message text for the transcript, with attachments, mentioned files and skills shown as tags.
 enum ReferenceText {
-    static func attributed(_ text: String) -> AttributedString {
+    static func attributed(_ text: String, skills: Set<String> = []) -> AttributedString {
         var result = AttributedString()
         let string = text as NSString
         var cursor = 0
-        for match in ContextReference.matches(in: text) {
-            if match.range.location > cursor {
-                result += AttributedString(string.substring(with: NSRange(location: cursor, length: match.range.location - cursor)))
+        for (range, token) in ComposerMarkup.tokens(in: text, skills: skills) {
+            if range.location > cursor {
+                result += AttributedString(string.substring(with: NSRange(location: cursor, length: range.location - cursor)))
             }
-            var tag = AttributedString(" \(match.label) ")
+            let label: String
+            switch token {
+            case let .attachment(match): label = match.label
+            case let .file(path): label = (path as NSString).lastPathComponent
+            case let .skill(name): label = "$\(name)"
+            }
+            var tag = AttributedString(" \(label) ")
             tag.backgroundColor = Color.white.opacity(0.1)
             tag.font = .system(size: 12.5, weight: .medium)
             result += tag
-            cursor = NSMaxRange(match.range)
+            cursor = NSMaxRange(range)
         }
         if cursor < string.length { result += AttributedString(string.substring(from: cursor)) }
         return result

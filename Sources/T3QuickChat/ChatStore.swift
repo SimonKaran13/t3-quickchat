@@ -63,6 +63,24 @@ final class ChatStore: ObservableObject {
     @Published var attachmentNotice: String?
     /// Set by the composer: puts inline chips for these attachments at its cursor.
     var insertChips: (([ComposerAttachment]) -> Void)?
+
+    // The suggestion menu for "/" commands, "$" skills and "@" files.
+    @Published private(set) var commandTrigger: ComposerTrigger?
+    @Published private(set) var commandItems: [CommandItem] = []
+    @Published var commandHighlight = 0
+    @Published private(set) var commandSearching = false
+    /// `/clear` was picked: the next message starts a fresh session in this thread.
+    @Published var freshSessionArmed = false
+    /// Set by the composer: replaces the trigger text with what was picked.
+    var applyCommand: ((CommandInsertion) -> Void)?
+    private var pathSearch: Task<Void, Never>?
+    private var scannedWorkspaces: Set<String> = []
+    /// T3 Code's "show skills in the slash menu" setting.
+    private let showSkillsInSlashMenu: Bool = {
+        let url = T3Server.dataDirectory.appendingPathComponent("userdata/client-settings.json")
+        let settings = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        return settings?["showSkillsInSlashMenu"] as? Bool ?? true
+    }()
     @Published var useWorktree = false
     @Published var baseBranch: String?
     @Published private(set) var currentBranch: String?
@@ -360,6 +378,9 @@ final class ChatStore: ObservableObject {
         // A follow-up after the model or its options changed switches the thread over.
         let switched = threadId != nil && selection != nil && selection?.signature != sentSelection
         let label = selectionLabel
+        let fresh = freshSessionArmed && threadId != nil
+        freshSessionArmed = false
+        setTrigger(nil)
         draft = ""
         pendingUserText = text
         withAnimation(Motion.layout) {
@@ -377,14 +398,14 @@ final class ChatStore: ObservableObject {
         Task {
             do {
                 let expectation: RunExpectation
-                if files.isEmpty, !switched {
+                if files.isEmpty, !switched, !fresh {
                     expectation = .run(try await sendWithCLI(text))
                 } else {
-                    // The CLI can't carry attachments or a model change; these go through the server's RPC.
+                    // The CLI can't carry attachments, a model change or a fresh session; these go through the server's RPC.
                     expectation = .newerThan(latestRunId)
                     let referenced = ContextReference.contextIds(in: text)
                     let outgoing = files.map { $0.outgoing(inline: referenced.contains($0.contextId)) }
-                    try await sendOverRPC(text, files: outgoing, selection: selection, switched: switched, queue: wasBusy)
+                    try await sendOverRPC(text, files: outgoing, selection: selection, switched: switched, fresh: fresh, queue: wasBusy)
                 }
                 sentSelection = selection?.signature
                 sentSelectionLabel = label
@@ -426,10 +447,14 @@ final class ChatStore: ObservableObject {
         files: [OutgoingAttachment],
         selection: T3Server.ModelSelection?,
         switched: Bool,
+        fresh: Bool,
         queue: Bool
     ) async throws {
         if let threadId {
-            try await server.sendMessage(threadId: threadId, text: text, attachments: files, model: switched ? selection : nil, queue: queue)
+            try await server.sendMessage(
+                threadId: threadId, text: text, attachments: files,
+                model: switched ? selection : nil, freshContext: fresh, queue: queue && !fresh
+            )
             return
         }
         guard let selection else { throw T3ServerError.rpc("Choose a model before sending attachments.") }
@@ -453,6 +478,7 @@ final class ChatStore: ObservableObject {
         pendingUserText = nil
         latestRunId = nil
         threadDriver = nil
+        freshSessionArmed = false
         sentSelection = nil
         sentSelectionLabel = nil
         withAnimation(Motion.layout) {
@@ -480,6 +506,187 @@ final class ChatStore: ObservableObject {
         } else {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    // MARK: - Composer suggestions
+
+    /// The project's folder, when the project is given as a path.
+    var projectDirectory: String? {
+        let path = URL(fileURLWithPath: (project.cliTarget as NSString).expandingTildeInPath).standardizedFileURL.path
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue ? path : nil
+    }
+
+    private var commandProvider: T3Provider? { model.flatMap { catalog.provider($0.instanceId) } }
+
+    /// Skills the user can start, by the selected model's provider in this project.
+    private var invocableSkills: [T3Skill] {
+        var seen: Set<String> = []
+        return (commandProvider?.skills(in: projectDirectory) ?? []).filter {
+            $0.userInvocable && seen.insert($0.name.lowercased()).inserted
+        }
+    }
+
+    /// Lowercased names that show as skill chips in the text.
+    var knownSkillNames: Set<String> { Set(invocableSkills.map { $0.name.lowercased() }) }
+
+    /// The composer reports what the word before the cursor is asking for.
+    func setTrigger(_ trigger: ComposerTrigger?) {
+        guard trigger != commandTrigger else { return }
+        let wasPath = commandTrigger?.kind == .path
+        commandTrigger = trigger
+        commandHighlight = 0
+        pathSearch?.cancel()
+        guard let trigger else {
+            commandItems = []
+            commandSearching = false
+            return
+        }
+        switch trigger.kind {
+        case .slash:
+            commandItems = slashItems(trigger)
+            scanWorkspaceIfNeeded()
+        case .skill:
+            commandItems = skillItems(query: trigger.query)
+            scanWorkspaceIfNeeded()
+        case .path:
+            if !wasPath { commandItems = [] } // keep the last results while the next search runs
+            searchPaths(trigger.query)
+        }
+    }
+
+    private func slashItems(_ trigger: ComposerTrigger) -> [CommandItem] {
+        let inThread = threadId != nil
+        let skills = showSkillsInSlashMenu ? invocableSkills : []
+        let skillNames = Set(skills.map { $0.name.lowercased() })
+        let freshAvailable = inThread && catalog.supportsFreshContext
+
+        var builtIn = [CommandItem(id: "slash:model", kind: .model, label: "/model", detail: "Switch response model for this thread")]
+        if freshAvailable, trigger.atStart {
+            builtIn.append(CommandItem(id: "slash:clear", kind: .clear, label: "/clear", detail: "Start a fresh session; earlier messages stay visible"))
+        }
+        // Provider commands only work at the start of a message. T3's /clear stands in for the
+        // provider's, and /compact needs a conversation to summarize.
+        let commands: [CommandItem] = !trigger.atStart ? [] : (commandProvider?.slashCommands(in: projectDirectory) ?? [])
+            .filter { !skillNames.contains($0.name.lowercased()) }
+            .filter { ($0.name != "compact" || inThread) && ($0.name != "clear" || !freshAvailable) }
+            .map { CommandItem(id: "command:\($0.name)", kind: .providerCommand(name: $0.name), label: "/\($0.name)", detail: $0.description ?? $0.hint ?? "Run provider command") }
+        let skillItems = skills.map { skill in
+            CommandItem(
+                id: "skill:\(skill.name)", kind: .skill(name: skill.name, displayName: skill.displayName),
+                label: "/skill:\(skill.name)", detail: skill.shortDescription ?? skill.description ?? skill.scope.map { "\($0) skill" } ?? ""
+            )
+        }
+
+        let query = trigger.query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !query.isEmpty else { return builtIn + commands + skillItems }
+        var ranked: [(score: Int, order: Int, name: String, item: CommandItem)] = []
+        for item in builtIn + commands {
+            if let score = CommandSearch.commandScore(name: String(item.label.dropFirst()), description: item.detail, query: query) {
+                ranked.append((score, item.kind == .model || item.kind == .clear ? 0 : 1, item.label, item))
+            }
+        }
+        // "skill" lists every skill; "skill:name" searches them.
+        let skillQuery = query.hasPrefix("skill:") ? String(query.dropFirst("skill:".count)) : query
+        for (item, skill) in zip(skillItems, skills) {
+            let score: Int?
+            if query == "skill" || skillQuery.isEmpty {
+                score = 0
+            } else {
+                score = CommandSearch.skillScore(skill, query: skillQuery) ?? ("skill".hasPrefix(query) ? Int.max : nil)
+            }
+            if let score { ranked.append((score, 2, skill.name, item)) }
+        }
+        return ranked.sorted { ($0.score, $0.order, $0.name) < ($1.score, $1.order, $1.name) }.map(\.item)
+    }
+
+    private func skillItems(query: String) -> [CommandItem] {
+        let query = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let scored = invocableSkills.enumerated().compactMap { index, skill -> (Int, Int, T3Skill)? in
+            if query.isEmpty { return (0, index, skill) }
+            return CommandSearch.skillScore(skill, query: query).map { ($0, index, skill) }
+        }
+        return scored.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map { _, _, skill in
+            CommandItem(
+                id: "skill:\(skill.name)", kind: .skill(name: skill.name, displayName: skill.displayName),
+                label: skill.displayName, detail: skill.shortDescription ?? skill.description ?? skill.scope.map { "\($0) skill" } ?? "Run provider skill"
+            )
+        }
+    }
+
+    private func searchPaths(_ query: String) {
+        guard let cwd = projectDirectory else {
+            commandItems = []
+            commandSearching = false
+            return
+        }
+        commandSearching = true
+        let server = server
+        let query = query.trimmingCharacters(in: .whitespaces)
+        pathSearch = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 90_000_000) // let fast typing settle
+            guard !Task.isCancelled else { return }
+            let entries = (try? await server.searchEntries(cwd: cwd, query: query)) ?? []
+            guard !Task.isCancelled, let self, self.commandTrigger?.kind == .path else { return }
+            self.commandItems = entries.map { entry in
+                let directory = (entry.path as NSString).deletingLastPathComponent
+                return CommandItem(
+                    id: "path:\(entry.path)", kind: .path(entry.path, isDirectory: entry.isDirectory),
+                    label: (entry.path as NSString).lastPathComponent, detail: directory
+                )
+            }
+            self.commandHighlight = min(self.commandHighlight, max(self.commandItems.count - 1, 0))
+            self.commandSearching = false
+        }
+    }
+
+    /// Has T3 Code look for the commands and skills this project's folder adds, once per folder.
+    private func scanWorkspaceIfNeeded() {
+        guard let cwd = projectDirectory, let provider = commandProvider, provider.workspaces[cwd] == nil else { return }
+        let key = "\(provider.instanceId)|\(cwd)"
+        guard scannedWorkspaces.insert(key).inserted else { return }
+        commandSearching = true
+        let server = server
+        Task {
+            defer { commandSearching = false }
+            guard let providers = try? await server.scanWorkspace(instanceId: provider.instanceId, cwd: cwd), !providers.isEmpty else { return }
+            catalog.providers = providers
+            // Show what the scan found if the menu is still open.
+            if let trigger = commandTrigger {
+                switch trigger.kind {
+                case .slash: commandItems = slashItems(trigger)
+                case .skill: commandItems = skillItems(query: trigger.query)
+                case .path: break
+                }
+            }
+        }
+    }
+
+    func moveCommandHighlight(_ delta: Int) {
+        guard !commandItems.isEmpty else { return }
+        commandHighlight = min(max(commandHighlight + delta, 0), commandItems.count - 1)
+    }
+
+    var highlightedCommand: CommandItem? {
+        commandItems.indices.contains(commandHighlight) ? commandItems[commandHighlight] : nil
+    }
+
+    func selectCommand(_ item: CommandItem) {
+        switch item.kind {
+        case .model:
+            applyCommand?(.remove)
+            withAnimation(Motion.pop) { modelPickerOpen = true }
+        case .clear:
+            applyCommand?(.remove)
+            withAnimation(Motion.layout) { freshSessionArmed = true }
+        case let .providerCommand(name):
+            applyCommand?(.text("/\(name) "))
+        case let .skill(name, displayName):
+            applyCommand?(.skill(name: name, displayName: displayName))
+        case let .path(path, isDirectory):
+            applyCommand?(.mention(path: path, isDirectory: isDirectory))
+        }
+        setTrigger(nil)
     }
 
     // MARK: - Polling

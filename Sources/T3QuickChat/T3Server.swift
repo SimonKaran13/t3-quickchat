@@ -165,7 +165,49 @@ struct T3Model: Hashable, Identifiable {
     }
 }
 
+/// A command the provider's agent understands, e.g. `/compact`.
+struct T3SlashCommand: Hashable {
+    let name: String
+    let description: String?
+    let hint: String?
+
+    init?(json: [String: Any]) {
+        guard let name = json["name"] as? String, !name.isEmpty else { return nil }
+        self.name = name
+        description = json["description"] as? String
+        hint = (json["input"] as? [String: Any])?["hint"] as? String
+    }
+}
+
+/// A skill the provider's agent can run, written `$name` in a message.
+struct T3Skill: Hashable {
+    let name: String
+    let displayName: String
+    let description: String?
+    let shortDescription: String?
+    let scope: String?
+    /// False for disabled skills and ones only the agent may start.
+    let userInvocable: Bool
+
+    init?(json: [String: Any]) {
+        guard let name = json["name"] as? String, !name.isEmpty else { return nil }
+        self.name = name
+        let display = (json["displayName"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+        displayName = display.isEmpty ? name : display
+        description = json["description"] as? String
+        shortDescription = json["shortDescription"] as? String
+        scope = json["scope"] as? String
+        userInvocable = (json["enabled"] as? Bool ?? true) && (json["userInvocable"] as? Bool ?? true)
+    }
+}
+
 struct T3Provider: Hashable, Identifiable {
+    /// What a provider offers in one folder; projects can add their own commands and skills.
+    struct Workspace: Hashable {
+        let slashCommands: [T3SlashCommand]
+        let skills: [T3Skill]
+    }
+
     let instanceId: String
     let driver: String
     let displayName: String
@@ -173,8 +215,55 @@ struct T3Provider: Hashable, Identifiable {
     let ready: Bool
     let statusMessage: String?
     let models: [T3Model]
+    var slashCommands: [T3SlashCommand] = []
+    var skills: [T3Skill] = []
+    /// By folder path, for the folders T3 Code has scanned.
+    var workspaces: [String: Workspace] = [:]
 
     var id: String { instanceId }
+
+    func slashCommands(in cwd: String?) -> [T3SlashCommand] {
+        cwd.flatMap { workspaces[$0] }?.slashCommands ?? slashCommands
+    }
+
+    func skills(in cwd: String?) -> [T3Skill] {
+        cwd.flatMap { workspaces[$0] }?.skills ?? skills
+    }
+
+    init(instanceId: String, driver: String, displayName: String, ready: Bool, statusMessage: String?, models: [T3Model]) {
+        self.instanceId = instanceId
+        self.driver = driver
+        self.displayName = displayName
+        self.ready = ready
+        self.statusMessage = statusMessage
+        self.models = models
+    }
+
+    /// From one entry of the server's provider list. Nil for a disabled provider.
+    init?(json raw: [String: Any]) {
+        guard raw["enabled"] as? Bool == true, let instanceId = raw["instanceId"] as? String else { return nil }
+        let driver = raw["driver"] as? String ?? instanceId
+        let status = raw["status"] as? String ?? "ready"
+        let models = (raw["models"] as? [[String: Any]] ?? []).compactMap { T3Catalog.model(json: $0, instanceId: instanceId, driver: driver) }
+        let installed = raw["installed"] as? Bool ?? true
+        self.init(
+            instanceId: instanceId,
+            driver: driver,
+            displayName: raw["displayName"] as? String ?? instanceId.capitalized,
+            ready: status == "ready" || (status == "warning" && installed && !models.isEmpty),
+            statusMessage: raw["message"] as? String,
+            models: models
+        )
+        slashCommands = (raw["slashCommands"] as? [[String: Any]] ?? []).compactMap(T3SlashCommand.init(json:))
+        skills = (raw["skills"] as? [[String: Any]] ?? []).compactMap(T3Skill.init(json:))
+        for snapshot in raw["workspaceSnapshots"] as? [[String: Any]] ?? [] {
+            guard let cwd = snapshot["cwd"] as? String else { continue }
+            workspaces[cwd] = Workspace(
+                slashCommands: (snapshot["slashCommands"] as? [[String: Any]] ?? []).compactMap(T3SlashCommand.init(json:)),
+                skills: (snapshot["skills"] as? [[String: Any]] ?? []).compactMap(T3Skill.init(json:))
+            )
+        }
+    }
 }
 
 struct T3Favorite: Hashable {
@@ -193,6 +282,8 @@ struct T3Catalog: Equatable {
     var defaultOptions: [String: T3OptionValue] = [:]
     /// The permission mode new threads start in ("full-access", "approval-required"…).
     var defaultRuntimeMode = "full-access"
+    /// The server can start a fresh session inside a thread (`/clear`).
+    var supportsFreshContext = false
     /// False when the server couldn't be reached and this came from T3 Code's files on disk.
     var isLive = false
 
@@ -217,30 +308,16 @@ struct T3Catalog: Equatable {
 
     /// From the server's `server.getConfig` reply.
     init(config: [String: Any]) {
-        let rawProviders = config["providers"] as? [[String: Any]] ?? []
-        providers = rawProviders.compactMap { raw -> T3Provider? in
-            guard raw["enabled"] as? Bool == true, let instanceId = raw["instanceId"] as? String else { return nil }
-            let driver = raw["driver"] as? String ?? instanceId
-            let status = raw["status"] as? String ?? "ready"
-            let models = (raw["models"] as? [[String: Any]] ?? []).compactMap { Self.model(json: $0, instanceId: instanceId, driver: driver) }
-            let installed = raw["installed"] as? Bool ?? true
-            let ready = status == "ready" || (status == "warning" && installed && !models.isEmpty)
-            return T3Provider(
-                instanceId: instanceId,
-                driver: driver,
-                displayName: raw["displayName"] as? String ?? instanceId.capitalized,
-                ready: ready,
-                statusMessage: raw["message"] as? String,
-                models: models
-            )
-        }
+        providers = (config["providers"] as? [[String: Any]] ?? []).compactMap(T3Provider.init(json:))
         Self.readSettings(config["settings"] as? [String: Any] ?? [:], into: &self)
+        let capabilities = (config["environment"] as? [String: Any])?["capabilities"] as? [String: Any]
+        supportsFreshContext = capabilities?["freshContext"] as? Bool ?? false
         isLive = true
     }
 
     init() {}
 
-    private static func model(json raw: [String: Any], instanceId: String, driver: String) -> T3Model? {
+    static func model(json raw: [String: Any], instanceId: String, driver: String) -> T3Model? {
         guard let slug = raw["slug"] as? String else { return nil }
         let descriptors = ((raw["capabilities"] as? [String: Any])?["optionDescriptors"] as? [[String: Any]] ?? [])
             .compactMap(T3OptionDescriptor.init(json:))
@@ -377,6 +454,24 @@ actor T3Server {
         return T3Catalog.favorites(json: (value as? [String: Any])?["favorites"])
     }
 
+    // MARK: Composer suggestions
+
+    /// Files and folders under `cwd` matching `query`, as T3 Code's `@` menu finds them.
+    func searchEntries(cwd: String, query: String, limit: Int = 40) async throws -> [(path: String, isDirectory: Bool)] {
+        let reply = try await call("projects.searchEntries", payload: ["cwd": cwd, "query": query, "limit": limit])
+        return ((reply as? [String: Any])?["entries"] as? [[String: Any]] ?? []).compactMap { entry in
+            guard let path = entry["path"] as? String else { return nil }
+            return (path, entry["kind"] as? String == "directory")
+        }
+    }
+
+    /// Has T3 Code scan a folder for the commands and skills its project adds, and returns
+    /// every provider with that folder's results included.
+    func scanWorkspace(instanceId: String, cwd: String) async throws -> [T3Provider] {
+        let reply = try await call("server.refreshProviders", payload: ["instanceId": instanceId, "cwd": cwd])
+        return ((reply as? [String: Any])?["providers"] as? [[String: Any]] ?? []).compactMap(T3Provider.init(json:))
+    }
+
     // MARK: Messages with attachments
 
     /// The CLI can't attach files, so a message that carries some goes over the RPC: each file
@@ -447,6 +542,7 @@ actor T3Server {
         text: String,
         attachments: [OutgoingAttachment],
         model: ModelSelection? = nil,
+        freshContext: Bool = false,
         queue: Bool
     ) async throws {
         let (uploaded, context) = try await upload(attachments)
@@ -463,6 +559,7 @@ actor T3Server {
         ]
         if let context { payload["context"] = context }
         if let model { payload["modelSelection"] = model.json }
+        if freshContext { payload["freshContext"] = true }
         _ = try await call("orchestration.dispatchCommand", payload: payload)
     }
 
@@ -629,6 +726,7 @@ actor T3Server {
             output = try runCLI([
                 "auth", "session", "issue", "--json", "--ttl", "1h", "--label", "T3 Quick Chat",
                 "--scope", "orchestration:read", "--scope", "orchestration:operate", "--scope", "settings:write",
+                "--scope", "filesystem:read",
             ])
         } catch {
             throw T3ServerError.auth(error.localizedDescription)
