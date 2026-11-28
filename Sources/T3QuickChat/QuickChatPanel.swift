@@ -34,6 +34,12 @@ final class QuickChatPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    /// AppKit would otherwise shove the panel fully onto whichever screen holds most of it.
+    /// The controller places it deliberately, so leave the frame alone.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+
     override func cancelOperation(_ sender: Any?) {
         onCancel?()
     }
@@ -54,6 +60,7 @@ final class QuickChatController {
     /// Invalidates a pending order-out when the bar is shown again mid-animation.
     private var generation = 0
     private var contentHeight: CGFloat = 0
+    private var refitWork: DispatchWorkItem?
 
     init(store: ChatStore) {
         self.store = store
@@ -79,6 +86,25 @@ final class QuickChatController {
             }
         }
         panel.onResignKey = { [weak self] in self?.hide() }
+
+        // After a drag ends, re-fit the panel to wherever it was dropped.
+        NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleRefitAfterDrag() }
+        }
+    }
+
+    private func scheduleRefitAfterDrag() {
+        refitWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.panel.isVisible, self.store.presented else { return }
+            if NSEvent.pressedMouseButtons != 0 {
+                self.scheduleRefitAfterDrag() // still dragging
+            } else {
+                self.keepOnScreen(animated: true)
+            }
+        }
+        refitWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     func toggle() {
@@ -113,40 +139,30 @@ final class QuickChatController {
         }
     }
 
-    /// Opens with the composer's first line under the mouse pointer.
+    /// Opens with the composer's first line under the mouse pointer, on the pointer's screen.
     private func positionAtPointer() {
         let pointer = Self.debugPointer ?? NSEvent.mouseLocation
-        let width = QuickChatView.width
-        let top = pointer.y + 22 + QuickChatView.cardTopInset
-        panel.setFrame(
-            NSRect(x: pointer.x - width / 2, y: top - Self.canvasHeight, width: width, height: Self.canvasHeight),
-            display: true
+        let screen = NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main
+        let frame = fittedFrame(
+            x: pointer.x - QuickChatView.width / 2,
+            top: pointer.y + 22 + QuickChatView.cardTopInset,
+            on: screen
         )
-        keepOnScreen(animated: false)
+        panel.setFrame(frame, display: true)
     }
 
-    /// Nudges the panel so everything it draws fits the screen it's on. Runs when the bar
-    /// opens and whenever its content grows, e.g. into a chat near the bottom of the screen.
+    /// Re-fits the panel to the screen its card is on. Runs when the content grows (into a
+    /// chat, or the model picker opening near the bottom edge) and after the bar is dragged.
     private func keepOnScreen(animated: Bool) {
-        let pad = QuickChatView.outerPadding
-        var frame = panel.frame
-        let cardPoint = NSPoint(x: frame.midX, y: frame.maxY - QuickChatView.cardTopInset - 20)
+        let current = panel.frame
+        let cardPoint = NSPoint(x: current.midX, y: current.maxY - QuickChatView.cardTopInset - 20)
         let screen = NSScreen.screens.first { NSMouseInRect(cardPoint, $0.frame, false) } ?? panel.screen ?? NSScreen.main
-        guard let visible = screen?.visibleFrame else { return }
+        let frame = fittedFrame(x: current.minX, top: current.maxY, on: screen)
+        guard !NSEqualRects(frame.integral, current.integral) else { return }
 
-        let margin: CGFloat = 8
-        let minX = visible.minX + margin - pad
-        let maxX = visible.maxX - margin - pad - QuickChatView.cardWidth
-        frame.origin.x = min(max(frame.origin.x, minX), max(minX, maxX))
-
-        let height = max(contentHeight, 150)
-        let lowestTop = visible.minY + margin + height + pad
-        let highestTop = visible.maxY - margin + pad
-        let top = min(max(frame.maxY, lowestTop), highestTop) // the top wins if it can't all fit
-        frame.origin.y = top - frame.height
-
-        guard abs(frame.origin.x - panel.frame.origin.x) > 0.5 || abs(frame.origin.y - panel.frame.origin.y) > 0.5 else { return }
-        if animated {
+        // Only a move is animated. A bare resize just uncovers more transparent canvas.
+        let moves = abs(frame.minX - current.minX) > 0.5 || abs(frame.maxY - current.maxY) > 0.5
+        if animated, moves {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.18
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -155,6 +171,28 @@ final class QuickChatController {
         } else {
             panel.setFrame(frame, display: true)
         }
+    }
+
+    /// The panel frame for a wanted left edge and top edge: nudged so everything drawn stays
+    /// visible, and cut off at the screen's bottom so the transparent canvas never spills
+    /// onto a neighbouring display (macOS draws a window on one display only).
+    private func fittedFrame(x: CGFloat, top: CGFloat, on screen: NSScreen?) -> NSRect {
+        let width = QuickChatView.width
+        guard let screen else { return NSRect(x: x, y: top - Self.canvasHeight, width: width, height: Self.canvasHeight) }
+        let visible = screen.visibleFrame
+        let pad = QuickChatView.outerPadding
+        let margin: CGFloat = 8
+
+        let minX = visible.minX + margin - pad
+        let maxX = visible.maxX - margin - pad - QuickChatView.cardWidth
+        let fittedX = min(max(x, minX), max(minX, maxX))
+
+        let height = max(contentHeight, 150)
+        let lowestTop = visible.minY + margin + height + pad
+        let highestTop = min(visible.maxY - margin + pad, screen.frame.maxY)
+        let fittedTop = min(max(top, lowestTop), highestTop) // the top wins if it can't all fit
+        let bottom = max(fittedTop - Self.canvasHeight, screen.frame.minY)
+        return NSRect(x: fittedX, y: bottom, width: width, height: fittedTop - bottom)
     }
 
     /// Debug aid: T3QC_AT="x,y" (screen points, origin bottom-left) stands in for the pointer.
