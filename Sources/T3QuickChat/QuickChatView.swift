@@ -65,12 +65,8 @@ struct QuickChatView: View {
                     .transition(.opacity.combined(with: .offset(y: -6)))
                 }
                 if store.modelPickerOpen {
-                    HStack {
-                        Spacer(minLength: 0)
-                        ModelPicker(store: store) { closePicker() }
-                    }
-                    .padding(.trailing, 44)
-                    .transition(.scale(scale: 0.92, anchor: .topTrailing).combined(with: .opacity))
+                    ModelPicker(store: store) { closePicker() }
+                        .transition(.scale(scale: 0.97, anchor: .top).combined(with: .opacity))
                 }
             }
             .opacity(presented ? 1 : 0)
@@ -82,14 +78,20 @@ struct QuickChatView: View {
         .padding(Self.outerPadding)
         .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        // Clicks on the empty canvas around the bar dismiss it.
-        .background(Color.clear.contentShape(Rectangle()).onTapGesture { onDismiss() })
+        // A click on the empty canvas around the bar closes the model picker, or else the bar.
+        .background(Color.clear.contentShape(Rectangle()).onTapGesture {
+            if store.modelPickerOpen { closePicker() } else { onDismiss() }
+        })
         .animation(Motion.layout, value: store.hasConversation)
         .animation(Motion.layout, value: store.isGitProject)
         .onReceive(store.focusRequests) { _ in
             DispatchQueue.main.async { composerFocused = true }
         }
         .onAppear { composerFocused = true }
+        // Clicking back into the composer leaves the picker.
+        .onChange(of: composerFocused) { _, focused in
+            if focused, store.modelPickerOpen { withAnimation(Motion.out) { store.modelPickerOpen = false } }
+        }
     }
 
     private func closePicker() {
@@ -304,15 +306,28 @@ struct QuickChatView: View {
         } label: {
             HStack(spacing: 6) {
                 if let model = store.model {
-                    ProviderIcon(provider: model.provider, size: 13)
-                    Text(model.name)
+                    ProviderIcon(provider: model.driver, size: 13)
+                    Text(model.triggerName)
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(Theme.text)
+                        .lineLimit(1)
                     if let effort = store.effortLabel {
                         Text(effort)
                             .font(.system(size: 12.5))
                             .foregroundStyle(Theme.secondary)
+                            .lineLimit(1)
                             .contentTransition(.opacity)
+                    }
+                    if let speed = store.speedLabel {
+                        SpeedBolt(ultra: speed == "Ultrafast")
+                            .foregroundStyle(Theme.secondary)
+                            .transition(.scale(scale: 0.5).combined(with: .opacity))
+                    }
+                    if store.ultracodeOn {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Theme.secondary)
+                            .transition(.scale(scale: 0.5).combined(with: .opacity))
                     }
                 } else {
                     Text("Default model")
@@ -326,8 +341,8 @@ struct QuickChatView: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color.white.opacity(store.modelPickerOpen ? 0.12 : 0.06))
             )
-            .animation(Motion.quick, value: store.model)
-            .animation(Motion.quick, value: store.effort)
+            .animation(Motion.quick, value: store.modelKey)
+            .animation(Motion.quick, value: store.picks)
         }
         .buttonStyle(PressScale())
         // A thread keeps the model it started with.
@@ -409,212 +424,6 @@ struct QuickChatView: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-    }
-}
-
-// MARK: - Model picker
-
-private struct ModelPicker: View {
-    @ObservedObject var store: ChatStore
-    var onClose: () -> Void
-
-    @State private var providerId = ""
-    @State private var query = ""
-    @State private var highlighted: String?
-    @FocusState private var searchFocused: Bool
-    @Namespace private var selection
-
-    private let rowHeight: CGFloat = 30
-    private let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-
-    private var visibleModels: [ModelChoice] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        if !q.isEmpty {
-            return store.catalog.providers.flatMap(\.models).filter {
-                $0.name.lowercased().contains(q) || $0.slug.lowercased().contains(q)
-            }
-        }
-        return store.catalog.providers.first { $0.id == providerId }?.models ?? []
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 2) {
-                ForEach(store.catalog.providers) { provider in
-                    Button {
-                        show(provider: provider.id)
-                    } label: {
-                        ProviderIcon(provider: provider.id, size: 14)
-                            .frame(width: 32, height: 26)
-                            .background {
-                                if provider.id == providerId && query.isEmpty {
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(Theme.selected)
-                                        .matchedGeometryEffect(id: "provider", in: selection)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(provider.name)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 6)
-            .padding(.top, 6)
-
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Theme.tertiary)
-                TextField("", text: $query, prompt: Text("Search models…").foregroundStyle(Theme.tertiary))
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .focused($searchFocused)
-                    .onSubmit {
-                        let models = visibleModels
-                        if let pick = models.first(where: { $0.id == highlighted }) ?? models.first { choose(pick) }
-                    }
-                    .onKeyPress(.downArrow) { move(1); return .handled }
-                    .onKeyPress(.upArrow) { move(-1); return .handled }
-                    .onKeyPress(.tab) { cycleProvider(); return .handled }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-
-            Rectangle().fill(Theme.hairline).frame(height: 1)
-
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 1) {
-                        ForEach(visibleModels) { model in row(model).id(model.id) }
-                        if visibleModels.isEmpty {
-                            Text("No models")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(Theme.tertiary)
-                                .frame(height: rowHeight)
-                        }
-                    }
-                    .padding(5)
-                }
-                .frame(height: min(CGFloat(max(visibleModels.count, 1)) * (rowHeight + 1) + 9, 228))
-                .onChange(of: highlighted) { _, id in
-                    if let id { proxy.scrollTo(id) }
-                }
-            }
-
-            if let model = store.model, !model.efforts.isEmpty {
-                Rectangle().fill(Theme.hairline).frame(height: 1)
-                HStack(spacing: 1) {
-                    ForEach(model.efforts) { option in
-                        Button {
-                            withAnimation(Motion.pop) { store.effort = option.id }
-                        } label: {
-                            Text(option.label)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(store.effort == option.id ? Theme.text : Theme.secondary)
-                                .lineLimit(1)
-                                .fixedSize()
-                                .padding(.horizontal, 7)
-                                .frame(height: 22)
-                                .background {
-                                    if store.effort == option.id {
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(Color.white.opacity(0.13))
-                                            .matchedGeometryEffect(id: "effort", in: selection)
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 6)
-                .transition(.opacity)
-            }
-        }
-        .frame(width: 288)
-        .background(.ultraThinMaterial, in: shape)
-        .background(Theme.chip.opacity(0.82), in: shape)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
-        .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
-        .animation(Motion.layout, value: providerId)
-        .animation(Motion.layout, value: query)
-        .animation(Motion.layout, value: store.model)
-        .onAppear {
-            providerId = store.model?.provider ?? store.catalog.providers.first?.id ?? ""
-            highlighted = store.model?.id
-            DispatchQueue.main.async { searchFocused = true }
-        }
-        .onChange(of: query) { _, _ in highlighted = visibleModels.first?.id }
-    }
-
-    private func row(_ model: ModelChoice) -> some View {
-        let selected = model.id == store.model?.id
-        let isHighlighted = model.id == highlighted
-        return Button { choose(model) } label: {
-            HStack(spacing: 8) {
-                ProviderIcon(provider: model.provider, size: 13)
-                Text(model.name)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                if model.id == store.catalog.defaultModel?.id {
-                    Text("Default")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.tertiary)
-                }
-                Spacer(minLength: 4)
-                if store.catalog.favorites.contains(model.id) {
-                    Image(systemName: "star.fill")
-                        .font(.system(size: 9))
-                        .foregroundStyle(Theme.tertiary)
-                }
-                if selected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(Theme.text)
-                }
-            }
-            .padding(.horizontal, 9)
-            .frame(height: rowHeight)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isHighlighted ? Theme.selected : .clear)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { if $0 { highlighted = model.id } }
-        .animation(Motion.quick, value: isHighlighted)
-    }
-
-    private func show(provider id: String) {
-        query = ""
-        providerId = id
-        let models = store.catalog.providers.first { $0.id == id }?.models ?? []
-        highlighted = models.first { $0.id == store.model?.id }?.id ?? models.first?.id
-    }
-
-    private func cycleProvider() {
-        let ids = store.catalog.providers.map(\.id)
-        guard let index = ids.firstIndex(of: providerId), !ids.isEmpty else { return }
-        show(provider: ids[(index + 1) % ids.count])
-    }
-
-    private func move(_ delta: Int) {
-        let models = visibleModels
-        guard !models.isEmpty else { return }
-        let current = models.firstIndex { $0.id == highlighted } ?? (delta > 0 ? -1 : models.count)
-        highlighted = models[min(max(current + delta, 0), models.count - 1)].id
-    }
-
-    private func choose(_ model: ModelChoice) {
-        store.select(model: model)
-        onClose()
     }
 }
 

@@ -5,9 +5,10 @@ ChatGPT desktop app's Chat Bar. Press **⌥Space** anywhere, including over full
 apps, type a prompt, and the bar expands in place while a T3 Code agent works on it.
 Continue the thread in the full app with **⌘O**.
 
-It's a separate macOS app: it doesn't patch T3 Code. It talks to your running T3 Code
-server through the official `t3 thread` CLI (`start`, `send`, `show`), so threads it
-creates are ordinary T3 Code threads that show up in the sidebar.
+It's a separate macOS app: it doesn't patch T3 Code. It starts and follows threads through
+the official `t3 thread` CLI (`start`, `send`, `show`), so they are ordinary T3 Code threads
+that show up in the sidebar. Models, their options and favorites come live from the T3 Code
+server.
 
 ## Install
 
@@ -37,11 +38,31 @@ including when it grows into a chat near the bottom edge.
 
 Before sending, the floating chips choose where a new thread runs: the project (above the
 bar), and for git projects the branch and **Current checkout** vs **New worktree** (below it,
-where the branch becomes the worktree's base). The model pill opens a picker with your T3 Code
-model catalog, favorites, and reasoning effort, read from `~/.t3/userdata`.
+where the branch becomes the worktree's base).
 
-In the model picker, type to search every provider, **↑ / ↓** to move, **Tab** to switch
-provider, **Return** to choose and **Esc** to close it.
+### Model picker
+
+The model pill opens T3 Code's model picker, rebuilt natively and fed by the running server:
+
+- **Left rail:** Favorites, then each enabled provider.
+- **List:** every model the server offers, with older ones under **Show more**. Hover a row
+  and click the star to add or remove a favorite. That is saved in T3 Code itself, so the
+  app and the bar always show the same favorites.
+- **Right column:** the selected model's reasoning levels, plus any other options it has
+  (an agent mode, a context window…).
+- **Footer:** speed (Standard / Fast, or the provider's service tiers) and Ultracode.
+
+Picking a model keeps the picker open so you can set its options. Esc or a click outside
+closes it. What you pick is remembered per model; until you pick, the bar uses T3 Code's
+default model with the options saved for it.
+
+| Key | Action |
+| --- | --- |
+| Type | Search every provider |
+| ↑ / ↓, Return | Move and pick |
+| → or Tab | Move to the options column (← or Tab to come back) |
+| ⌘1 – ⌘9 | Pick one of the first nine models |
+| ⌘⇧↑ / ⌘⇧↓ | Previous / next provider |
 
 To toggle the bar from a script: `kill -USR1 $(pgrep -x T3QuickChat)`.
 
@@ -68,7 +89,7 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
 ```
 
 - `projects[].path`: a folder inside a T3 Code project, or a project id. The first one is the default.
-- `provider` / `model`: optional. Set both or neither; otherwise the project's default model is used.
+- `provider` / `model`: optional starting model, used until you pick one in the bar. Set both or neither.
 - `hotkey`: modifiers `cmd`, `option`, `ctrl`, `shift` plus a key (`space`, letters, digits, `f1`…).
   If the shortcut does nothing, another app already owns it and macOS doesn't report the clash.
   Raycast takes ⌥Space by default, for example. Pick another, such as `ctrl+space`.
@@ -81,8 +102,16 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
   The window is a fixed transparent canvas, so the bar's show, hide and grow animations are
   SwiftUI springs (`Motion` in `ChatStore.swift`) and the window never resizes.
 - `QuickChatView.swift`: the bar, chips, transcript and model picker.
-- `Catalog.swift` / `ProviderLogo.swift`: the model catalog read from `~/.t3/userdata`, and
-  the provider logos.
+- `ProviderLogo.swift`: the provider logos.
 - `T3Client.swift`: runs the `t3` CLI with prompts on stdin and parses its JSON output.
+  Model options go along as `--option id=value`.
+- `T3Server.swift`: reads the model catalog and favorites from the server over the WebSocket
+  RPC the T3 Code app itself uses (`server.getConfig`), and saves stars with
+  `server.updateSettings`. It signs in with a one-hour bearer session from
+  `t3 auth session issue`, scoped to `orchestration:read` and `settings:write`, kept in memory
+  and revoked on quit. That RPC is not a documented API, so a T3 Code update can break it; the
+  bar then falls back to the model manifest and settings T3 Code keeps in `~/.t3/userdata`,
+  which list fewer models and can't save favorites.
+- `ModelPickerView.swift`: the picker.
 - `ChatStore.swift`: starts or continues a thread, then polls `t3 thread show` every 0.8s
   until the run settles. Replies arrive a message at a time, not token by token.

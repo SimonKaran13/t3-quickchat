@@ -54,6 +54,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Ends the session the app signed in to T3 Code with.
+    func applicationWillTerminate(_ notification: Notification) {
+        let server = store.server
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            await server.signOut()
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 2)
+    }
+
     // MARK: Hotkey
 
     private func registerHotKey() {

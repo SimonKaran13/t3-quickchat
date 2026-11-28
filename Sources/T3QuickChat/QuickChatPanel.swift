@@ -52,7 +52,7 @@ final class QuickChatPanel: NSPanel {
 
 @MainActor
 final class QuickChatController {
-    static let canvasHeight: CGFloat = 640
+    static let canvasHeight: CGFloat = 660
 
     let store: ChatStore
     private let panel = QuickChatPanel()
@@ -114,7 +114,10 @@ final class QuickChatController {
     func show() {
         generation += 1
         if !panel.isVisible || !store.presented {
-            if !store.hasConversation { store.refreshBranches() }
+            if !store.hasConversation {
+                store.refreshBranches()
+                store.refreshCatalog()
+            }
             positionAtPointer()
         }
         panel.makeKeyAndOrderFront(nil)

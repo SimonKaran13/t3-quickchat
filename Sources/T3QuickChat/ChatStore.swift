@@ -46,9 +46,12 @@ final class ChatStore: ObservableObject {
     @Published private(set) var workingSince: Date?
 
     // Composer selections for the next new thread.
-    @Published private(set) var catalog = ModelCatalog()
-    @Published var model: ModelChoice?
-    @Published var effort: String?
+    @Published private(set) var catalog = T3Catalog()
+    @Published private(set) var modelKey: String?
+    /// Options the user picked, per model: model key → option id → value. Kept across launches.
+    @Published private(set) var picks: [String: [String: T3OptionValue]] = [:]
+    /// A problem to show in the model picker, e.g. a favorite that didn't save.
+    @Published var pickerNotice: String?
     @Published var useWorktree = false
     @Published var baseBranch: String?
     @Published private(set) var currentBranch: String?
@@ -62,6 +65,9 @@ final class ChatStore: ObservableObject {
     let focusRequests = PassthroughSubject<Void, Never>()
 
     private var client: T3Client
+    private(set) var server: T3Server
+    private var catalogFetchedAt = Date.distantPast
+    private var catalogLoading = false
     private var threadId: String?
     private var pendingUserText: String?
     private var pollTask: Task<Void, Never>?
@@ -69,24 +75,141 @@ final class ChatStore: ObservableObject {
     init(config: QuickChatConfig) {
         self.config = config
         client = T3Client(path: config.t3Path)
+        server = T3Server(cliPath: config.t3Path)
         project = config.projects[0]
-        reloadCatalog()
+        modelKey = UserDefaults.standard.string(forKey: Self.modelKeyDefault)
+        if let data = UserDefaults.standard.data(forKey: Self.picksDefault),
+           let saved = try? JSONDecoder().decode([String: [String: T3OptionValue]].self, from: data) {
+            picks = saved
+        }
+        // What T3 Code keeps on disk paints the first frame; the live catalog replaces it.
+        catalog = T3Catalog.fromFiles()
+        resolveSelection(final: false)
+        refreshCatalog(force: true)
         refreshBranches()
     }
 
-    func reloadCatalog() {
-        catalog = ModelCatalog.load()
-        if let configured = config.provider.flatMap({ p in config.model.flatMap { catalog.model(provider: p, slug: $0) } }) {
-            select(model: model ?? configured)
-        } else {
-            select(model: model ?? catalog.defaultModel)
+    // MARK: - Models and options
+
+    private static let modelKeyDefault = "selectedModelKey"
+    private static let picksDefault = "modelOptionPicks"
+
+    var model: T3Model? { catalog.model(key: modelKey) }
+
+    /// Fetches models, their options and favorites from the running T3 Code server.
+    func refreshCatalog(force: Bool = false) {
+        guard !catalogLoading, force || Date().timeIntervalSince(catalogFetchedAt) > 15 else { return }
+        catalogLoading = true
+        let server = server
+        Task {
+            defer { catalogLoading = false }
+            do {
+                let fresh = try await server.catalog()
+                catalogFetchedAt = Date()
+                if fresh != catalog { catalog = fresh }
+                resolveSelection(final: true)
+            } catch {
+                NSLog("t3-quickchat: couldn't read models from T3 Code: \(error.localizedDescription)")
+                if catalog.providers.isEmpty { catalog = T3Catalog.fromFiles() }
+                resolveSelection(final: false)
+            }
         }
     }
 
-    func select(model choice: ModelChoice?) {
-        model = choice
-        if let effort, choice?.efforts.contains(where: { $0.id == effort }) == true { return }
-        effort = choice?.defaultEffort
+    /// Keeps the selection on a model that exists. Only a live catalog is trusted to drop one.
+    private func resolveSelection(final: Bool) {
+        if catalog.model(key: modelKey) != nil { return }
+        if modelKey != nil, !final { return }
+        if let provider = config.provider, let slug = config.model,
+           let configured = catalog.model(key: T3Model.key(provider, slug)) {
+            modelKey = configured.id
+        } else {
+            modelKey = catalog.defaultModel?.id
+        }
+    }
+
+    func select(model choice: T3Model) {
+        modelKey = choice.id
+        UserDefaults.standard.set(choice.id, forKey: Self.modelKeyDefault)
+    }
+
+    /// What was explicitly chosen for a model. T3 Code's default model starts with its saved options.
+    private func explicitOptions(for model: T3Model) -> [String: T3OptionValue] {
+        picks[model.id] ?? (model.id == catalog.defaultModelKey ? catalog.defaultOptions : [:])
+    }
+
+    /// The value in effect for an option: the pick if it's still offered, else the model's default.
+    func value(of descriptor: T3OptionDescriptor, for model: T3Model) -> T3OptionValue? {
+        if let pick = explicitOptions(for: model)[descriptor.id], descriptor.accepts(pick) { return pick }
+        return descriptor.defaultValue
+    }
+
+    func setOption(_ descriptor: T3OptionDescriptor, to value: T3OptionValue) {
+        guard let model else { return }
+        var current = explicitOptions(for: model)
+        current[descriptor.id] = value
+        picks[model.id] = current
+        if let data = try? JSONEncoder().encode(picks) { UserDefaults.standard.set(data, forKey: Self.picksDefault) }
+    }
+
+    /// The `--option` pairs for a new thread: explicit picks the model still offers.
+    private func startOptions(for model: T3Model) -> [(id: String, value: String)] {
+        let explicit = explicitOptions(for: model)
+        return model.descriptors.compactMap { descriptor in
+            guard let pick = explicit[descriptor.id], descriptor.accepts(pick) else { return nil }
+            // OpenCode's "Default" variant means sending none.
+            if descriptor.id == "variant", pick == .string("t3:default") { return nil }
+            return (descriptor.id, pick.cliValue)
+        }
+    }
+
+    func isFavorite(_ model: T3Model) -> Bool { catalog.favoriteKeys.contains(model.id) }
+
+    /// Stars or unstars a model in T3 Code itself, so the app shows the same favorites.
+    func toggleFavorite(_ model: T3Model) {
+        let favorite = !isFavorite(model)
+        let before = catalog.favorites
+        if favorite {
+            catalog.favorites.append(T3Favorite(provider: model.instanceId, model: model.slug))
+        } else {
+            catalog.favorites.removeAll { $0.key == model.id }
+        }
+        pickerNotice = nil
+        let server = server
+        Task {
+            do {
+                catalog.favorites = try await server.setFavorite(provider: model.instanceId, model: model.slug, favorite: favorite)
+            } catch {
+                catalog.favorites = before
+                pickerNotice = "Favorite not saved. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // What the model pill shows after the name.
+
+    var effortLabel: String? {
+        guard let model, let reasoning = model.reasoning, let value = value(of: reasoning, for: model) else { return nil }
+        switch value {
+        case let .string(id): return reasoning.choices.first { $0.id == id }?.label
+        case let .bool(on): return on ? reasoning.label : nil
+        }
+    }
+
+    /// "Fast" or "Ultrafast" when a speed option is on.
+    var speedLabel: String? {
+        guard let model else { return nil }
+        if let tier = model.serviceTier, case let .string(id)? = value(of: tier, for: model),
+           let label = tier.choices.first(where: { $0.id == id })?.label, label == "Fast" || label == "Ultrafast" {
+            return label
+        }
+        if let fast = model.fastMode, value(of: fast, for: model) == .bool(true) { return "Fast" }
+        return nil
+    }
+
+    var ultracodeOn: Bool {
+        guard let model, let ultracode = model.ultracode else { return false }
+        return value(of: ultracode, for: model) == .bool(true)
     }
 
     func select(project choice: QuickChatProject) {
@@ -109,11 +232,6 @@ final class ChatStore: ObservableObject {
 
     var isGitProject: Bool { currentBranch != nil || !branches.isEmpty }
 
-    var effortLabel: String? {
-        guard let effort else { return nil }
-        return model?.efforts.first { $0.id == effort }?.label
-    }
-
     var hasConversation: Bool { threadId != nil || !messages.isEmpty || phase != .idle }
 
     var isBusy: Bool { phase == .sending || phase == .working }
@@ -121,8 +239,9 @@ final class ChatStore: ObservableObject {
     func apply(config: QuickChatConfig) {
         self.config = config
         client = T3Client(path: config.t3Path)
+        server = T3Server(cliPath: config.t3Path)
         if !config.projects.contains(project) { select(project: config.projects[0]) }
-        reloadCatalog()
+        refreshCatalog(force: true)
     }
 
     func submit() {
@@ -143,9 +262,9 @@ final class ChatStore: ObservableObject {
                 } else {
                     var options = T3Client.StartOptions()
                     if let model {
-                        options.provider = model.provider
+                        options.provider = model.instanceId
                         options.model = model.slug
-                        if let id = model.effortOptionId, let effort { options.effort = (id, effort) }
+                        options.options = startOptions(for: model)
                     }
                     if useWorktree, currentBranch != nil || baseBranch != nil {
                         options.worktreeBase = baseBranch ?? currentBranch
