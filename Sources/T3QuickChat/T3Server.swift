@@ -191,6 +191,8 @@ struct T3Catalog: Equatable {
     var defaultModelKey: String?
     /// The options saved with T3 Code's default model, e.g. effort and Fast Mode.
     var defaultOptions: [String: T3OptionValue] = [:]
+    /// The permission mode new threads start in ("full-access", "approval-required"…).
+    var defaultRuntimeMode = "full-access"
     /// False when the server couldn't be reached and this came from T3 Code's files on disk.
     var isLive = false
 
@@ -259,6 +261,7 @@ struct T3Catalog: Equatable {
 
     private static func readSettings(_ settings: [String: Any], into catalog: inout T3Catalog) {
         catalog.favorites = Self.favorites(json: settings["favorites"])
+        if let mode = settings["defaultRuntimeMode"] as? String { catalog.defaultRuntimeMode = mode }
         if let selection = settings["defaultModelSelection"] as? [String: Any],
            let instanceId = selection["instanceId"] as? String,
            let slug = selection["model"] as? String {
@@ -344,7 +347,7 @@ enum T3ServerError: LocalizedError {
 
 /// Reads live state from the running T3 Code server and saves favorites to it, over the same
 /// WebSocket RPC the T3 Code app uses. It signs in with a bearer session from
-/// `t3 auth session issue`, scoped to reading state and writing settings.
+/// `t3 auth session issue`, scoped to reading state, sending messages and writing settings.
 actor T3Server {
     static var dataDirectory: URL {
         if let home = ProcessInfo.processInfo.environment["T3CODE_HOME"], !home.isEmpty {
@@ -372,6 +375,131 @@ actor T3Server {
         let patch: [String: Any] = ["setModelFavorites": [["provider": provider, "model": model, "favorite": favorite]]]
         let value = try await call("server.updateSettings", payload: ["patch": patch])
         return T3Catalog.favorites(json: (value as? [String: Any])?["favorites"])
+    }
+
+    // MARK: Messages with attachments
+
+    /// The CLI can't attach files, so a message that carries some goes over the RPC: each file
+    /// is uploaded to T3 Code's attachment store, then the message references it. Images reach
+    /// the model as images; other files are handed to the agent by path, as in T3 Code.
+
+    struct ModelSelection: Sendable {
+        let instanceId: String
+        let model: String
+        let options: [(id: String, value: T3OptionValue)]
+
+        var json: [String: Any] {
+            let optionList: [[String: Any]] = options.map { option in
+                switch option.value {
+                case let .string(value): return ["id": option.id, "value": value]
+                case let .bool(value): return ["id": option.id, "value": value]
+                }
+            }
+            return ["instanceId": instanceId, "model": model, "options": optionList]
+        }
+    }
+
+    /// Starts a thread whose first message has attachments. Returns the thread id.
+    func launchThread(
+        project: String,
+        text: String,
+        attachments: [OutgoingAttachment],
+        model: ModelSelection,
+        runtimeMode: String,
+        worktreeBase: String?
+    ) async throws -> String {
+        let projectId = try await projectId(for: project)
+        let uploaded = try await upload(attachments)
+        let threadId = UUID().uuidString.lowercased()
+        let firstLine = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+        let title = String((firstLine ?? attachments.first?.name ?? "New thread").prefix(80))
+        let workspace: [String: Any] = worktreeBase.map { ["type": "worktree", "baseRef": $0] } ?? ["type": "root"]
+        let payload: [String: Any] = [
+            "commandId": UUID().uuidString.lowercased(),
+            "creationSource": "web",
+            "threadId": threadId,
+            "projectId": projectId,
+            "title": title,
+            "generateTitle": true,
+            "modelSelection": model.json,
+            "runtimeMode": runtimeMode,
+            "interactionMode": "default",
+            "workspaceStrategy": workspace,
+            "initialMessage": ["messageId": UUID().uuidString.lowercased(), "text": text, "attachments": uploaded] as [String: Any],
+        ]
+        let reply = try await call("orchestration.launchThread", payload: payload)
+        return (reply as? [String: Any])?["threadId"] as? String ?? threadId
+    }
+
+    /// Sends a follow-up with attachments. `queue` holds it until the running turn ends.
+    func sendMessage(threadId: String, text: String, attachments: [OutgoingAttachment], queue: Bool) async throws {
+        let uploaded = try await upload(attachments)
+        let payload: [String: Any] = [
+            "type": "message.dispatch",
+            "commandId": UUID().uuidString.lowercased(),
+            "createdBy": "user",
+            "creationSource": "web",
+            "threadId": threadId,
+            "messageId": UUID().uuidString.lowercased(),
+            "text": text,
+            "attachments": uploaded,
+            "dispatchMode": ["type": queue ? "queue_after_active" : "start_immediately"],
+        ]
+        _ = try await call("orchestration.dispatchCommand", payload: payload)
+    }
+
+    private func upload(_ attachments: [OutgoingAttachment]) async throws -> [[String: Any]] {
+        let origin = try serverOrigin()
+        var result: [[String: Any]] = []
+        for attachment in attachments {
+            let type = attachment.isImage ? "image" : "file"
+            let name = String(attachment.name.prefix(255))
+            let mimeType = String(attachment.mimeType.prefix(100))
+            let minted = try await call("attachments.createUploadUrl", payload: [
+                "type": type, "name": name, "mimeType": mimeType, "sizeBytes": attachment.data.count,
+            ])
+            guard let minted = minted as? [String: Any],
+                  let attachmentId = minted["attachmentId"] as? String,
+                  let relativeURL = minted["relativeUrl"] as? String,
+                  let url = URL(string: relativeURL, relativeTo: origin) else {
+                throw T3ServerError.rpc("T3 Code didn't accept \"\(name)\".")
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 120
+            request.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+            let (_, response) = try await URLSession.shared.upload(for: request, from: attachment.data)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200 ..< 300).contains(status) else {
+                throw T3ServerError.rpc("Uploading \"\(name)\" failed (\(status)).")
+            }
+            result.append(["type": type, "id": attachmentId, "name": name, "mimeType": mimeType, "sizeBytes": attachment.data.count])
+        }
+        return result
+    }
+
+    /// The T3 Code project a path belongs to. Also accepts a project id.
+    private func projectId(for target: String) async throws -> String {
+        let origin = try serverOrigin()
+        var request = URLRequest(url: origin.appendingPathComponent("api/projects"))
+        request.timeoutInterval = 8
+        request.setValue("Bearer \(try bearerToken())", forHTTPHeaderField: "Authorization")
+        request.setValue("2", forHTTPHeaderField: "x-t3-orchestration-protocol")
+        let (data, _) = try await URLSession.shared.data(for: request)
+        let projects = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["projects"] as? [[String: Any]] ?? []
+        let live = projects.filter { $0["deletedAt"] is NSNull || $0["deletedAt"] == nil }
+        if let match = live.first(where: { $0["id"] as? String == target }), let id = match["id"] as? String { return id }
+
+        let path = URL(fileURLWithPath: (target as NSString).expandingTildeInPath).standardizedFileURL.path
+        let candidates = live.compactMap { project -> (id: String, root: String)? in
+            guard let id = project["id"] as? String, let root = project["workspaceRoot"] as? String else { return nil }
+            let standardized = URL(fileURLWithPath: root).standardizedFileURL.path
+            return path == standardized || path.hasPrefix(standardized + "/") ? (id, standardized) : nil
+        }
+        guard let best = candidates.max(by: { $0.root.count < $1.root.count }) else {
+            throw T3ServerError.rpc("\(target) isn't inside a T3 Code project.")
+        }
+        return best.id
     }
 
     /// Ends the bearer session, so quitting leaves nothing signed in.
@@ -473,7 +601,7 @@ actor T3Server {
         do {
             output = try runCLI([
                 "auth", "session", "issue", "--json", "--ttl", "1h", "--label", "T3 Quick Chat",
-                "--scope", "orchestration:read", "--scope", "settings:write",
+                "--scope", "orchestration:read", "--scope", "orchestration:operate", "--scope", "settings:write",
             ])
         } catch {
             throw T3ServerError.auth(error.localizedDescription)

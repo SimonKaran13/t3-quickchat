@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum Theme {
     static let card = Color(red: 0.078, green: 0.086, blue: 0.106)
@@ -10,6 +11,7 @@ enum Theme {
     static let hairline = Color.white.opacity(0.07)
     static let hover = Color.white.opacity(0.07)
     static let selected = Color.white.opacity(0.1)
+    static let accent = Color(red: 0.36, green: 0.5, blue: 0.98)
 }
 
 struct QuickChatView: View {
@@ -18,8 +20,14 @@ struct QuickChatView: View {
     /// Reports the height of everything drawn, so the panel can stay on screen as it grows.
     var onContentHeight: (CGFloat) -> Void = { _ in }
 
+    /// Opens the file picker for the + button.
+    var onAttach: () -> Void = {}
+    /// Called after files are dropped on the bar, so it can take keyboard focus back.
+    var onDropAccepted: () -> Void = {}
+
     @FocusState private var composerFocused: Bool
     @State private var transcriptHeight: CGFloat = 0
+    @State private var dropTargeted = false
 
     static let cardWidth: CGFloat = 560
     static let outerPadding: CGFloat = 40 // room for shadows inside the transparent panel
@@ -120,8 +128,50 @@ struct QuickChatView: View {
                 lineWidth: 1
             )
         )
+        .overlay {
+            if dropTargeted {
+                cardShape
+                    .fill(Theme.accent.opacity(0.1))
+                    .overlay(cardShape.strokeBorder(Theme.accent.opacity(0.9), lineWidth: 1.5))
+                    .overlay(
+                        Label("Drop to attach", systemImage: "paperclip")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Theme.text)
+                            .padding(.horizontal, 12)
+                            .frame(height: 28)
+                            .background(Capsule().fill(Theme.card))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                    )
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .animation(Motion.quick, value: dropTargeted)
+        .onDrop(of: [.fileURL, .image], isTargeted: $dropTargeted, perform: handleDrop)
         .shadow(color: .black.opacity(0.22), radius: 1.5, y: 1)
         .shadow(color: .black.opacity(0.26), radius: 12, y: 6)
+    }
+
+    /// Files dragged from Finder or another app, or an image dragged out of a browser.
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        var accepted = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                accepted = true
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    DispatchQueue.main.async { store.attach(urls: [url]) }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                accepted = true
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    guard let data else { return }
+                    DispatchQueue.main.async { store.attach(imageData: data) }
+                }
+            }
+        }
+        if accepted { onDropAccepted() }
+        return accepted
     }
 
     private var header: some View {
@@ -153,7 +203,7 @@ struct QuickChatView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(store.messages) { message in
-                        MessageRow(message: message)
+                        MessageRow(message: message, attachments: store.sentAttachments[index(of: message)] ?? [])
                             .transition(.opacity.combined(with: .offset(y: 8)))
                     }
                     statusRow
@@ -219,12 +269,38 @@ struct QuickChatView: View {
 
     // MARK: Composer
 
-    private var canSend: Bool {
-        !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.phase != .sending
+    private var canSend: Bool { store.canSubmit }
+
+    /// Message ids follow position ("m3"), which is how sent attachments are keyed.
+    private func index(of message: T3Message) -> Int {
+        Int(message.id.dropFirst()) ?? -1
     }
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if !store.attachments.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(store.attachments) { attachment in
+                            AttachmentChip(attachment: attachment) { store.removeAttachment(attachment.id) }
+                                .transition(.scale(scale: 0.8).combined(with: .opacity))
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 14)
+                    .padding(.bottom, 1)
+                }
+                .transition(.opacity)
+            }
+            if let notice = store.attachmentNotice {
+                Text(notice)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.orange.opacity(0.9))
+                    .lineLimit(2)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 10)
+                    .transition(.opacity)
+            }
             TextField(
                 "",
                 text: $store.draft,
@@ -238,10 +314,10 @@ struct QuickChatView: View {
             .focused($composerFocused)
             .onSubmit { store.submit() }
             .padding(.horizontal, 18)
-            .padding(.top, 15)
+            .padding(.top, store.attachments.isEmpty && store.attachmentNotice == nil ? 15 : 10)
 
             HStack(spacing: 6) {
-                plusMenu
+                IconButton(systemImage: "plus", size: 14, help: "Attach files (or paste, or drop them here)", action: onAttach)
                 Spacer()
                 modelPill
                 Button(action: store.submit) {
@@ -261,31 +337,6 @@ struct QuickChatView: View {
             .padding(.top, 9)
             .padding(.bottom, 10)
         }
-    }
-
-    private var plusMenu: some View {
-        Menu {
-            Button("New chat") { store.newChat() }
-            Button("Open T3 Code") {
-                store.openInT3()
-                onDismiss()
-            }
-            Divider()
-            Button("Edit Quick Chat config…") {
-                NSWorkspace.shared.open(QuickChatConfig.fileURL)
-                onDismiss()
-            }
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(Theme.secondary)
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
     }
 
     private var modelPill: some View {
@@ -546,23 +597,92 @@ private struct ShimmerText: View {
 
 private struct MessageRow: View {
     let message: T3Message
+    var attachments: [ComposerAttachment] = []
 
     var body: some View {
         if message.role == "user" {
-            HStack {
-                Spacer(minLength: 70)
-                Text(message.text)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(Theme.text)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.white.opacity(0.075)))
+            VStack(alignment: .trailing, spacing: 6) {
+                if !attachments.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(attachments) { AttachmentChip(attachment: $0, size: 52) }
+                    }
+                }
+                if !message.text.isEmpty {
+                    Text(message.text)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(Theme.text)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.white.opacity(0.075)))
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 70)
         } else {
             MarkdownText(text: message.text)
                 .foregroundStyle(Theme.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+/// An attached image as a thumbnail, or a file as a named chip. Hovering one in the composer
+/// shows a button to remove it.
+private struct AttachmentChip: View {
+    let attachment: ComposerAttachment
+    var size: CGFloat = 46
+    var onRemove: (() -> Void)?
+    @State private var hovering = false
+    private let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+
+    var body: some View {
+        Group {
+            if let thumbnail = attachment.thumbnail {
+                Image(nsImage: thumbnail)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: size, height: size)
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(attachment.name)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(attachment.sizeLabel)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.tertiary)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: size)
+                .frame(maxWidth: 190)
+                .background(Color.white.opacity(0.06))
+            }
+        }
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+        .overlay(alignment: .topTrailing) {
+            if let onRemove, hovering {
+                Button(action: onRemove) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: 16, height: 16)
+                        .background(Circle().fill(.white))
+                }
+                .buttonStyle(.plain)
+                .padding(3)
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+        }
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
+        .help(attachment.name)
     }
 }

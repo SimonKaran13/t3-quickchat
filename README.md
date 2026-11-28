@@ -32,6 +32,7 @@ For development, run `swift run`.
 | ⌘O | Open the thread in T3 Code |
 | Esc / click away | Hide (the conversation is kept until ⌘N) |
 | Drag the bar | Move it (grab its edge, header, or the gap in the bottom row) |
+| ⌘V | Paste text, or attach files or an image from the clipboard |
 
 The bar opens with its input under the mouse pointer and nudges itself to stay on screen,
 including when it grows into a chat near the bottom edge.
@@ -39,6 +40,21 @@ including when it grows into a chat near the bottom edge.
 Before sending, the floating chips choose where a new thread runs: the project (above the
 bar), and for git projects the branch and **Current checkout** vs **New worktree** (below it,
 where the branch becomes the worktree's base).
+
+### Attachments
+
+Add files and images to a message three ways:
+
+- **+** opens a file picker.
+- **⌘V** attaches files copied in Finder, or an image on the clipboard such as a screenshot.
+  Text still pastes as text.
+- **Drag and drop** onto the bar. Starting a drag in another app would normally hide the
+  bar, so it stays up while the mouse button is held and for a moment after a drag.
+
+Attachments show as chips above the input; hover one to remove it. Images go to the model
+as images (GIF, JPEG, PNG and WebP as they are, anything else converted to PNG, up to 10 MB
+each). Other files are stored by T3 Code and handed to the agent by path (up to 50 MB each).
+A message can be attachments alone.
 
 ### Model picker
 
@@ -108,10 +124,14 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
 - `T3Server.swift`: reads the model catalog and favorites from the server over the WebSocket
   RPC the T3 Code app itself uses (`server.getConfig`), and saves stars with
   `server.updateSettings`. It signs in with a one-hour bearer session from
-  `t3 auth session issue`, scoped to `orchestration:read` and `settings:write`, kept in memory
-  and revoked on quit. That RPC is not a documented API, so a T3 Code update can break it; the
+  `t3 auth session issue`, scoped to `orchestration:read`, `orchestration:operate` and
+  `settings:write`, kept in memory and revoked on quit. The `t3` CLI can't attach files, so a
+  message with attachments also goes over this RPC: each file is uploaded to T3 Code's
+  attachment store (`attachments.createUploadUrl`), then `orchestration.launchThread` or a
+  `message.dispatch` command references it. Messages without attachments still use the CLI. That RPC is not a documented API, so a T3 Code update can break it; the
   bar then falls back to the model manifest and settings T3 Code keeps in `~/.t3/userdata`,
-  which list fewer models and can't save favorites.
+  which list fewer models and can't save favorites, and attachments stop working.
+- `Attachment.swift`: reads files, clipboard images and drops into attachments.
 - `ModelPickerView.swift`: the picker.
 - `ChatStore.swift`: starts or continues a thread, then polls `t3 thread show` every 0.8s
   until the run settles. Replies arrive a message at a time, not token by token.

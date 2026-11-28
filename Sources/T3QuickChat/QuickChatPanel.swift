@@ -71,7 +71,9 @@ final class QuickChatController {
                 guard let self else { return }
                 self.contentHeight = height
                 if self.panel.isVisible, self.store.presented { self.keepOnScreen(animated: true) }
-            }
+            },
+            onAttach: { [weak self] in self?.chooseFiles() },
+            onDropAccepted: { [weak self] in self?.takeFocus() }
         )
         hosting = NSHostingView(rootView: AnyView(root))
         hosting.sizingOptions = []
@@ -85,7 +87,7 @@ final class QuickChatController {
                 self.hide()
             }
         }
-        panel.onResignKey = { [weak self] in self?.hide() }
+        panel.onResignKey = { [weak self] in self?.lostFocus() }
 
         // After a drag ends, re-fit the panel to wherever it was dropped.
         NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { [weak self] _ in
@@ -105,6 +107,73 @@ final class QuickChatController {
         }
         refitWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+
+    // MARK: Focus
+
+    /// True while a file picker of ours is up, which takes key focus without dismissing the bar.
+    private var keepOpen = false
+    var isKey: Bool { panel.isKeyWindow }
+
+    /// Clicking another app hides the bar, but a press that turns into a drag might be files on
+    /// their way here. So the bar waits for the button to come up: a click hides it then, and
+    /// a drag gets a moment to land its drop.
+    private func lostFocus() {
+        guard !keepOpen else { return }
+        guard NSEvent.pressedMouseButtons != 0 else { return hide() }
+        waitForMouseUp(from: NSEvent.mouseLocation, moved: false)
+    }
+
+    private func waitForMouseUp(from start: NSPoint, moved: Bool) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+            guard let self, self.panel.isVisible, self.store.presented, !self.keepOpen, !self.panel.isKeyWindow else { return }
+            let now = NSEvent.mouseLocation
+            let dragged = moved || hypot(now.x - start.x, now.y - start.y) > 4
+            if NSEvent.pressedMouseButtons != 0 {
+                self.waitForMouseUp(from: start, moved: dragged)
+            } else if dragged {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self, !self.panel.isKeyWindow, !self.keepOpen else { return }
+                    self.hide()
+                }
+            } else {
+                self.hide()
+            }
+        }
+    }
+
+    /// Takes keyboard focus back, e.g. after files were dropped on the bar.
+    private func takeFocus() {
+        panel.makeKeyAndOrderFront(nil)
+        store.focusRequests.send()
+    }
+
+    /// The + button: a standard file picker above the bar.
+    private func chooseFiles() {
+        guard !keepOpen else { return }
+        keepOpen = true
+        let previousApp = NSWorkspace.shared.frontmostApplication
+        let picker = NSOpenPanel()
+        picker.allowsMultipleSelection = true
+        picker.canChooseFiles = true
+        picker.canChooseDirectories = false
+        picker.prompt = "Attach"
+        picker.message = "Choose files or images to attach"
+        picker.level = .modalPanel // above the floating bar
+        NSApp.activate(ignoringOtherApps: true) // an accessory app's picker can't take keys otherwise
+        picker.begin { [weak self] response in
+            let urls = response == .OK ? picker.urls : []
+            // Hand the foreground back, then return keyboard focus to the bar.
+            if let previousApp, previousApp.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                previousApp.activate()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                guard let self else { return }
+                if !urls.isEmpty { self.store.attach(urls: urls) }
+                self.takeFocus()
+                self.keepOpen = false
+            }
+        }
     }
 
     func toggle() {

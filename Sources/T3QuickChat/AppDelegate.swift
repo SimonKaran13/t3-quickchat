@@ -30,9 +30,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         source.resume()
         toggleSignal = source
 
+        // Debug aid: T3QC_ATTACH="path,path" starts with those files attached.
+        if let paths = ProcessInfo.processInfo.environment["T3QC_ATTACH"], !paths.isEmpty {
+            store.attach(urls: paths.split(separator: ",").map { URL(fileURLWithPath: String($0)) })
+        }
+
         // Debug aid: T3QC_AUTOSUBMIT="prompt" opens the bar and sends a prompt on launch.
         if let prompt = ProcessInfo.processInfo.environment["T3QC_AUTOSUBMIT"], !prompt.isEmpty {
-            controller.show()
+            // T3QC_HIDDEN sends without opening the bar, so a test doesn't take keyboard focus.
+            if ProcessInfo.processInfo.environment["T3QC_HIDDEN"] == nil { controller.show() }
             store.draft = prompt
             store.submit()
         } else if ProcessInfo.processInfo.environment["T3QC_SHOW"] != nil {
@@ -141,6 +147,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func quit() { NSApp.terminate(nil) }
 
+    /// ⌘V: files or a bare image on the clipboard become attachments; anything else pastes as text.
+    @objc func pasteIntoBar(_ sender: Any?) {
+        // Debug aid: T3QC_PASTEBOARD names a pasteboard to read instead of the clipboard.
+        let pasteboard = ProcessInfo.processInfo.environment["T3QC_PASTEBOARD"]
+            .map { NSPasteboard(name: NSPasteboard.Name($0)) } ?? .general
+        if controller.isKey, store.attach(from: pasteboard) { return }
+        NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: sender)
+    }
+
     /// Accessory apps show no menu bar, but text fields still need the Edit menu's key
     /// equivalents for copy, paste, undo and select all.
     private static func makeMainMenu() -> NSMenu {
@@ -160,7 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(.separator())
         edit.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
         edit.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
-        edit.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        edit.addItem(NSMenuItem(title: "Paste", action: #selector(AppDelegate.pasteIntoBar(_:)), keyEquivalent: "v"))
         edit.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
         editItem.submenu = edit
         main.addItem(editItem)

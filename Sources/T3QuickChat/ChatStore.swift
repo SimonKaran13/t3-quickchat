@@ -52,6 +52,12 @@ final class ChatStore: ObservableObject {
     @Published private(set) var picks: [String: [String: T3OptionValue]] = [:]
     /// A problem to show in the model picker, e.g. a favorite that didn't save.
     @Published var pickerNotice: String?
+
+    // Files and images waiting in the composer, and the ones already sent, by message index.
+    @Published private(set) var attachments: [ComposerAttachment] = []
+    @Published private(set) var sentAttachments: [Int: [ComposerAttachment]] = [:]
+    /// Why something couldn't be attached.
+    @Published var attachmentNotice: String?
     @Published var useWorktree = false
     @Published var baseBranch: String?
     @Published private(set) var currentBranch: String?
@@ -69,6 +75,7 @@ final class ChatStore: ObservableObject {
     private var catalogFetchedAt = Date.distantPast
     private var catalogLoading = false
     private var threadId: String?
+    private var latestRunId: String?
     private var pendingUserText: String?
     private var pollTask: Task<Void, Never>?
 
@@ -153,13 +160,13 @@ final class ChatStore: ObservableObject {
     }
 
     /// The `--option` pairs for a new thread: explicit picks the model still offers.
-    private func startOptions(for model: T3Model) -> [(id: String, value: String)] {
+    private func startOptions(for model: T3Model) -> [(id: String, value: T3OptionValue)] {
         let explicit = explicitOptions(for: model)
         return model.descriptors.compactMap { descriptor in
             guard let pick = explicit[descriptor.id], descriptor.accepts(pick) else { return nil }
             // OpenCode's "Default" variant means sending none.
             if descriptor.id == "variant", pick == .string("t3:default") { return nil }
-            return (descriptor.id, pick.cliValue)
+            return (descriptor.id, pick)
         }
     }
 
@@ -244,44 +251,132 @@ final class ChatStore: ObservableObject {
         refreshCatalog(force: true)
     }
 
+    // MARK: - Attachments
+
+    func attach(urls: [URL]) {
+        attach(urls.map { url in Result { try ComposerAttachment(fileURL: url) } })
+    }
+
+    func attach(imageData: Data) {
+        attach([Result { try ComposerAttachment(imageData: imageData) }])
+    }
+
+    /// Takes files or an image from a pasteboard. False when it holds text to paste normally.
+    func attach(from pasteboard: NSPasteboard) -> Bool {
+        do {
+            guard let found = try ComposerAttachment.fromPasteboard(pasteboard) else { return false }
+            attach(found.map { .success($0) })
+        } catch {
+            attachmentNotice = error.localizedDescription
+        }
+        return true
+    }
+
+    private func attach(_ results: [Result<ComposerAttachment, Error>]) {
+        var added: [ComposerAttachment] = []
+        var problem: String?
+        for result in results {
+            switch result {
+            case let .success(attachment): added.append(attachment)
+            case let .failure(error): problem = problem ?? error.localizedDescription
+            }
+        }
+        let room = ComposerAttachment.maxCount - attachments.count
+        if added.count > room {
+            added = Array(added.prefix(max(room, 0)))
+            problem = problem ?? "A message takes up to \(ComposerAttachment.maxCount) attachments."
+        }
+        withAnimation(Motion.layout) {
+            attachments += added
+            attachmentNotice = problem
+        }
+        focusRequests.send()
+    }
+
+    func removeAttachment(_ id: UUID) {
+        withAnimation(Motion.layout) {
+            attachments.removeAll { $0.id == id }
+            attachmentNotice = nil
+        }
+    }
+
+    // MARK: - Sending
+
+    var canSubmit: Bool {
+        phase != .sending && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+    }
+
     func submit() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, phase != .sending else { return }
+        guard canSubmit else { return }
+        let files = attachments
+        let wasBusy = phase == .working
         draft = ""
         pendingUserText = text
         withAnimation(Motion.layout) {
+            attachments = []
+            attachmentNotice = nil
+            if !files.isEmpty { sentAttachments[messages.count] = files }
             messages.append(T3Message(id: "m\(messages.count)", role: "user", text: text, runId: nil))
             phase = .sending
         }
 
         Task {
             do {
-                let runId: String?
-                if let threadId {
-                    runId = try await client.send(threadId: threadId, message: text)
+                let expectation: RunExpectation
+                if files.isEmpty {
+                    expectation = .run(try await sendWithCLI(text))
                 } else {
-                    var options = T3Client.StartOptions()
-                    if let model {
-                        options.provider = model.instanceId
-                        options.model = model.slug
-                        options.options = startOptions(for: model)
-                    }
-                    if useWorktree, currentBranch != nil || baseBranch != nil {
-                        options.worktreeBase = baseBranch ?? currentBranch
-                    }
-                    let launch = try await client.startThread(project: project, message: text, options: options)
-                    threadId = launch.threadId
-                    threadLink = launch.link
-                    threadTitle = launch.title
-                    runId = launch.runId
+                    // The CLI can't carry attachments; these go through the server's RPC.
+                    expectation = .newerThan(latestRunId)
+                    try await sendWithAttachments(text, files: files.map(\.outgoing), queue: wasBusy)
                 }
                 phase = .working
                 workingSince = Date()
-                startPolling(runId: runId)
+                startPolling(expecting: expectation)
             } catch {
                 phase = .failed(error.localizedDescription)
+                // Hand the attachments back so they aren't lost with the failed send.
+                if !files.isEmpty, attachments.isEmpty { attachments = files }
             }
         }
+    }
+
+    /// Returns the run id of the turn the message starts.
+    private func sendWithCLI(_ text: String) async throws -> String? {
+        if let threadId { return try await client.send(threadId: threadId, message: text) }
+        var options = T3Client.StartOptions()
+        if let model {
+            options.provider = model.instanceId
+            options.model = model.slug
+            options.options = startOptions(for: model).map { ($0.id, $0.value.cliValue) }
+        }
+        if useWorktree, currentBranch != nil || baseBranch != nil {
+            options.worktreeBase = baseBranch ?? currentBranch
+        }
+        let launch = try await client.startThread(project: project, message: text, options: options)
+        threadId = launch.threadId
+        threadLink = launch.link
+        threadTitle = launch.title
+        return launch.runId
+    }
+
+    private func sendWithAttachments(_ text: String, files: [OutgoingAttachment], queue: Bool) async throws {
+        if let threadId {
+            try await server.sendMessage(threadId: threadId, text: text, attachments: files, queue: queue)
+            return
+        }
+        guard let model else { throw T3ServerError.rpc("Choose a model before sending attachments.") }
+        let selection = T3Server.ModelSelection(instanceId: model.instanceId, model: model.slug, options: startOptions(for: model))
+        let worktree = useWorktree ? (baseBranch ?? currentBranch) : nil
+        threadId = try await server.launchThread(
+            project: project.cliTarget,
+            text: text,
+            attachments: files,
+            model: selection,
+            runtimeMode: catalog.defaultRuntimeMode,
+            worktreeBase: worktree
+        )
     }
 
     func newChat() {
@@ -291,8 +386,12 @@ final class ChatStore: ObservableObject {
         threadLink = nil
         threadTitle = nil
         pendingUserText = nil
+        latestRunId = nil
         withAnimation(Motion.layout) {
             messages = []
+            sentAttachments = [:]
+            attachments = []
+            attachmentNotice = nil
             phase = .idle
         }
         draft = ""
@@ -318,7 +417,15 @@ final class ChatStore: ObservableObject {
 
     private static let terminalStatuses: Set<String> = ["completed", "failed", "cancelled", "interrupted", "rolled_back", "idle"]
 
-    private func startPolling(runId: String?) {
+    /// How to tell that the thread's status describes the turn just sent.
+    private enum RunExpectation {
+        /// The CLI named the run. Nil means it didn't, so the first status is taken as ours.
+        case run(String?)
+        /// An RPC send doesn't name its run; ours is the first one after this.
+        case newerThan(String?)
+    }
+
+    private func startPolling(expecting expectation: RunExpectation) {
         pollTask?.cancel()
         guard let threadId else { return }
         pollTask = Task { [weak self] in
@@ -329,7 +436,7 @@ final class ChatStore: ObservableObject {
                     let snapshot = try await self.client.show(threadId: threadId)
                     if Task.isCancelled { return }
                     consecutiveErrors = 0
-                    if self.applySnapshot(snapshot, expectedRunId: runId) { return }
+                    if self.applySnapshot(snapshot, expecting: expectation) { return }
                 } catch {
                     consecutiveErrors += 1
                     if consecutiveErrors >= 5 {
@@ -343,11 +450,12 @@ final class ChatStore: ObservableObject {
     }
 
     /// Returns true when the run has settled and polling can stop.
-    private func applySnapshot(_ snapshot: T3ThreadSnapshot, expectedRunId: String?) -> Bool {
+    private func applySnapshot(_ snapshot: T3ThreadSnapshot, expecting expectation: RunExpectation) -> Bool {
         if let title = snapshot.title, !title.isEmpty { threadTitle = title }
         if let link = snapshot.link { threadLink = link }
 
-        var visible = snapshot.messages.filter { $0.role != "system" && !$0.text.isEmpty }
+        // A user message can be attachments alone, so its empty text still counts.
+        var visible = snapshot.messages.filter { $0.role != "system" && (!$0.text.isEmpty || $0.role == "user") }
         if let pending = pendingUserText {
             if visible.contains(where: { $0.role == "user" && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == pending }) {
                 pendingUserText = nil
@@ -364,8 +472,13 @@ final class ChatStore: ObservableObject {
 
         // Until the server reports our run as the latest one, the thread's status
         // still describes the previous turn.
-        let isOurRun = expectedRunId == nil || snapshot.latestRunId == expectedRunId
+        let isOurRun: Bool
+        switch expectation {
+        case let .run(id): isOurRun = id == nil || snapshot.latestRunId == id
+        case let .newerThan(previous): isOurRun = snapshot.latestRunId != nil && snapshot.latestRunId != previous
+        }
         guard isOurRun else { return false }
+        latestRunId = snapshot.latestRunId
 
         if snapshot.status == "waiting" || snapshot.pendingRequestCount > 0 {
             phase = .needsInput
