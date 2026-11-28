@@ -195,6 +195,10 @@ struct QuickChatView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(store.messages) { message in
+                        if let change = store.modelSwitches[index(of: message)] {
+                            ModelSwitchDivider(text: change)
+                                .transition(.opacity)
+                        }
                         MessageRow(message: message, attachments: store.sentAttachments[index(of: message)] ?? [])
                             .transition(.opacity.combined(with: .offset(y: 8)))
                     }
@@ -385,10 +389,7 @@ struct QuickChatView: View {
             .animation(Motion.quick, value: store.picks)
         }
         .buttonStyle(PressScale())
-        // A thread keeps the model it started with.
-        .disabled(store.hasConversation)
-        .opacity(store.hasConversation ? 0.55 : 1)
-        .help(store.hasConversation ? "The model is set when the thread starts" : "Choose model")
+        .help(store.hasConversation ? "Change the model for the next message" : "Choose model")
     }
 
     // MARK: Floating chips
@@ -625,6 +626,24 @@ private struct MessageRow: View {
                 .foregroundStyle(Theme.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+/// Marks where the thread changed model, as T3 Code does.
+private struct ModelSwitchDivider: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1)
+            Text(text)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Theme.secondary)
+                .lineLimit(1)
+                .fixedSize()
+            Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1)
+        }
+        .padding(.vertical, 2)
     }
 }
 

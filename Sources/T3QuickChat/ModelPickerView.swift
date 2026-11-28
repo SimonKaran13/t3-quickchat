@@ -63,8 +63,7 @@ struct ModelPicker: View {
     private let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
     private enum Palette {
-        static let background = Color(red: 0.082, green: 0.09, blue: 0.11)
-        static let pane = Color.white.opacity(0.014)
+        static let background = Theme.card
         static let border = Color.white.opacity(0.07)
         static let hover = Color.white.opacity(0.09)
         static let primary = Color(red: 0.36, green: 0.5, blue: 0.98)
@@ -76,7 +75,14 @@ struct ModelPicker: View {
 
     private var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
-    private var readyProviders: [T3Provider] { store.catalog.providers.filter(\.ready) }
+    /// Inside a thread only its own provider can be picked, as in T3 Code.
+    private var lockedDriver: String? { store.hasConversation ? store.threadDriver : nil }
+
+    private func selectable(_ provider: T3Provider) -> Bool {
+        provider.ready && (lockedDriver == nil || provider.driver == lockedDriver)
+    }
+
+    private var readyProviders: [T3Provider] { store.catalog.providers.filter(selectable) }
 
     private var rows: [Row] {
         let favorites = store.catalog.favoriteKeys
@@ -160,7 +166,12 @@ struct ModelPicker: View {
         .frame(width: Self.width)
         .background(Palette.background)
         .clipShape(shape)
-        .overlay(shape.strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+        .overlay(
+            shape.strokeBorder(
+                LinearGradient(colors: [.white.opacity(0.13), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom),
+                lineWidth: 1
+            )
+        )
         .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
         .background(shortcuts)
         .onAppear(perform: open)
@@ -177,7 +188,10 @@ struct ModelPicker: View {
         store.refreshCatalog()
         let favorites = store.catalog.favoriteKeys
         let hasFavorite = readyProviders.contains { $0.models.contains { favorites.contains($0.id) } }
-        if hasFavorite {
+        if lockedDriver != nil, let instanceId = store.model?.instanceId {
+            // In a thread, open on its provider.
+            tab = .provider(instanceId)
+        } else if hasFavorite {
             tab = .favorites
         } else if let instanceId = store.model?.instanceId ?? readyProviders.first?.instanceId {
             tab = .provider(instanceId)
@@ -202,8 +216,12 @@ struct ModelPicker: View {
                 ForEach(store.catalog.providers) { provider in
                     railButton(
                         tab: .provider(provider.instanceId),
-                        help: provider.ready ? provider.displayName : "\(provider.displayName): \(provider.statusMessage ?? "Not ready.")",
-                        enabled: provider.ready
+                        help: !provider.ready
+                            ? "\(provider.displayName): \(provider.statusMessage ?? "Not ready.")"
+                            : selectable(provider)
+                                ? provider.displayName
+                                : "\(provider.displayName) is unavailable in this thread. Start a new chat to switch providers.",
+                        enabled: selectable(provider)
                     ) {
                         ProviderIcon(provider: provider.driver, size: 20)
                     }
@@ -212,7 +230,6 @@ struct ModelPicker: View {
             .padding(4)
         }
         .frame(width: railWidth)
-        .background(Palette.pane)
     }
 
     private func railButton<Label: View>(tab target: Tab, help: String, enabled: Bool, @ViewBuilder label: @escaping () -> Label) -> some View {
@@ -264,7 +281,6 @@ struct ModelPicker: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .background(Palette.pane)
     }
 
     @ViewBuilder
@@ -347,7 +363,6 @@ struct ModelPicker: View {
             }
         }
         .frame(width: optionsWidth)
-        .background(Palette.pane)
         .animation(Motion.quick, value: store.modelKey)
     }
 
@@ -495,8 +510,7 @@ struct ModelPicker: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
             }
-            .background(Palette.pane)
-        }
+            }
     }
 
     private static func bolts(_ label: String) -> Int {

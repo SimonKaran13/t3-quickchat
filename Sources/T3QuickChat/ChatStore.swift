@@ -56,6 +56,9 @@ final class ChatStore: ObservableObject {
     // Files and images waiting in the composer, and the ones already sent, by message index.
     @Published private(set) var attachments: [ComposerAttachment] = []
     @Published private(set) var sentAttachments: [Int: [ComposerAttachment]] = [:]
+    /// Model changes inside the thread, by the index of the message that made them:
+    /// "Opus 5.5 High → Fable 5.2 Medium".
+    @Published private(set) var modelSwitches: [Int: String] = [:]
     /// Why something couldn't be attached.
     @Published var attachmentNotice: String?
     /// Set by the composer: puts inline chips for these attachments at its cursor.
@@ -77,6 +80,11 @@ final class ChatStore: ObservableObject {
     private var catalogFetchedAt = Date.distantPast
     private var catalogLoading = false
     private var threadId: String?
+    /// The provider the thread runs on. A thread can change model, but not provider.
+    @Published private(set) var threadDriver: String?
+    /// The model and options the thread last ran with, to spot a change before a follow-up.
+    private var sentSelection: String?
+    private var sentSelectionLabel: String?
     private var latestRunId: String?
     private var pendingUserText: String?
     private var pollTask: Task<Void, Never>?
@@ -193,6 +201,13 @@ final class ChatStore: ObservableObject {
                 pickerNotice = "Favorite not saved. \(error.localizedDescription)"
             }
         }
+    }
+
+    /// The selection in words, as the model pill reads: "Opus 5.5 High Fast".
+    var selectionLabel: String? {
+        guard let model else { return nil }
+        return ([model.triggerName, effortLabel, speedLabel, ultracodeOn ? "Ultracode" : nil] as [String?])
+            .compactMap { $0 }.joined(separator: " ")
     }
 
     // What the model pill shows after the name.
@@ -340,6 +355,11 @@ final class ChatStore: ObservableObject {
         guard canSubmit else { return }
         let files = attachments
         let wasBusy = phase == .working
+        if threadDriver == nil { threadDriver = model?.driver }
+        let selection = model.map { T3Server.ModelSelection(instanceId: $0.instanceId, model: $0.slug, options: startOptions(for: $0)) }
+        // A follow-up after the model or its options changed switches the thread over.
+        let switched = threadId != nil && selection != nil && selection?.signature != sentSelection
+        let label = selectionLabel
         draft = ""
         pendingUserText = text
         withAnimation(Motion.layout) {
@@ -347,6 +367,9 @@ final class ChatStore: ObservableObject {
             attachmentNotice = nil
             let images = files.filter(\.isImage)
             if !images.isEmpty { sentAttachments[messages.count] = images }
+            if switched, let before = sentSelectionLabel, let label, before != label {
+                modelSwitches[messages.count] = "\(before) → \(label)"
+            }
             messages.append(T3Message(id: "m\(messages.count)", role: "user", text: text, runId: nil))
             phase = .sending
         }
@@ -354,15 +377,17 @@ final class ChatStore: ObservableObject {
         Task {
             do {
                 let expectation: RunExpectation
-                if files.isEmpty {
+                if files.isEmpty, !switched {
                     expectation = .run(try await sendWithCLI(text))
                 } else {
-                    // The CLI can't carry attachments; these go through the server's RPC.
+                    // The CLI can't carry attachments or a model change; these go through the server's RPC.
                     expectation = .newerThan(latestRunId)
                     let referenced = ContextReference.contextIds(in: text)
                     let outgoing = files.map { $0.outgoing(inline: referenced.contains($0.contextId)) }
-                    try await sendWithAttachments(text, files: outgoing, queue: wasBusy)
+                    try await sendOverRPC(text, files: outgoing, selection: selection, switched: switched, queue: wasBusy)
                 }
+                sentSelection = selection?.signature
+                sentSelectionLabel = label
                 phase = .working
                 workingSince = Date()
                 startPolling(expecting: expectation)
@@ -396,13 +421,18 @@ final class ChatStore: ObservableObject {
         return launch.runId
     }
 
-    private func sendWithAttachments(_ text: String, files: [OutgoingAttachment], queue: Bool) async throws {
+    private func sendOverRPC(
+        _ text: String,
+        files: [OutgoingAttachment],
+        selection: T3Server.ModelSelection?,
+        switched: Bool,
+        queue: Bool
+    ) async throws {
         if let threadId {
-            try await server.sendMessage(threadId: threadId, text: text, attachments: files, queue: queue)
+            try await server.sendMessage(threadId: threadId, text: text, attachments: files, model: switched ? selection : nil, queue: queue)
             return
         }
-        guard let model else { throw T3ServerError.rpc("Choose a model before sending attachments.") }
-        let selection = T3Server.ModelSelection(instanceId: model.instanceId, model: model.slug, options: startOptions(for: model))
+        guard let selection else { throw T3ServerError.rpc("Choose a model before sending attachments.") }
         let worktree = useWorktree ? (baseBranch ?? currentBranch) : nil
         threadId = try await server.launchThread(
             project: project.cliTarget,
@@ -422,9 +452,13 @@ final class ChatStore: ObservableObject {
         threadTitle = nil
         pendingUserText = nil
         latestRunId = nil
+        threadDriver = nil
+        sentSelection = nil
+        sentSelectionLabel = nil
         withAnimation(Motion.layout) {
             messages = []
             sentAttachments = [:]
+            modelSwitches = [:]
             attachments = []
             attachmentNotice = nil
             phase = .idle

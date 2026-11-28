@@ -388,6 +388,11 @@ actor T3Server {
         let model: String
         let options: [(id: String, value: T3OptionValue)]
 
+        /// Equal for two selections that would run the same way.
+        var signature: String {
+            "\(instanceId):\(model)|" + options.map { "\($0.id)=\($0.value.cliValue)" }.sorted().joined(separator: ",")
+        }
+
         var json: [String: Any] {
             let optionList: [[String: Any]] = options.map { option in
                 switch option.value {
@@ -436,7 +441,14 @@ actor T3Server {
     }
 
     /// Sends a follow-up with attachments. `queue` holds it until the running turn ends.
-    func sendMessage(threadId: String, text: String, attachments: [OutgoingAttachment], queue: Bool) async throws {
+    /// `model` switches the thread to another model or other options from this message on.
+    func sendMessage(
+        threadId: String,
+        text: String,
+        attachments: [OutgoingAttachment],
+        model: ModelSelection? = nil,
+        queue: Bool
+    ) async throws {
         let (uploaded, context) = try await upload(attachments)
         var payload: [String: Any] = [
             "type": "message.dispatch",
@@ -450,6 +462,7 @@ actor T3Server {
             "dispatchMode": ["type": queue ? "queue_after_active" : "start_immediately"],
         ]
         if let context { payload["context"] = context }
+        if let model { payload["modelSelection"] = model.json }
         _ = try await call("orchestration.dispatchCommand", payload: payload)
     }
 

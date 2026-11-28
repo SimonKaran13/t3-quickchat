@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ServiceManagement
 import SwiftUI
 
@@ -12,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyMenuItem: NSMenuItem!
     private var launchAtLoginItem: NSMenuItem!
     private var toggleSignal: DispatchSourceSignal?
+    private var debugFollowUp: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -41,6 +43,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if ProcessInfo.processInfo.environment["T3QC_HIDDEN"] == nil { controller.show() }
             store.draft = prompt
             store.submit()
+            // Debug aid: T3QC_FOLLOWUP="provider:model|text" switches model and sends once the reply is in.
+            if let parts = ProcessInfo.processInfo.environment["T3QC_FOLLOWUP"]?.split(separator: "|", maxSplits: 1), parts.count == 2 {
+                debugFollowUp = store.$phase.dropFirst().filter { $0 == .idle }.first().sink { [weak self] _ in
+                    DispatchQueue.main.async {
+                        guard let self, let model = self.store.catalog.model(key: String(parts[0])) else { return }
+                        self.store.select(model: model)
+                        self.store.draft = String(parts[1])
+                        self.store.submit()
+                    }
+                }
+            }
         } else if ProcessInfo.processInfo.environment["T3QC_SHOW"] != nil {
             // Debug aid: T3QC_SHOW=1 opens the bar; T3QC_SHOW=picker also opens the model picker.
             if let name = ProcessInfo.processInfo.environment["T3QC_PROJECT"],

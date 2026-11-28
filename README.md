@@ -74,6 +74,11 @@ The model pill opens T3 Code's model picker, rebuilt natively and fed by the run
   (an agent mode, a context window…).
 - **Footer:** speed (Standard / Fast, or the provider's service tiers) and Ultracode.
 
+Inside a chat you can still change the model or its options: the next message switches the
+thread over, and the transcript marks the change ("Opus 5.5 High → Fable 5.2 Medium"). As in
+T3 Code, a thread stays with its provider, so the other providers are dimmed until you start
+a new chat.
+
 Picking a model keeps the picker open so you can set its options. Esc or a click outside
 closes it. What you pick is remembered per model; until you pick, the bar uses T3 Code's
 default model with the options saved for it.
@@ -134,7 +139,7 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
   `settings:write`, kept in memory and revoked on quit. The `t3` CLI can't attach files, so a
   message with attachments also goes over this RPC: each file is uploaded to T3 Code's
   attachment store (`attachments.createUploadUrl`), then `orchestration.launchThread` or a
-  `message.dispatch` command references it. Messages without attachments still use the CLI. That RPC is not a documented API, so a T3 Code update can break it; the
+  `message.dispatch` command references it. So does a follow-up that changes the model. Other messages still use the CLI. That RPC is not a documented API, so a T3 Code update can break it; the
   bar then falls back to the model manifest and settings T3 Code keeps in `~/.t3/userdata`,
   which list fewer models and can't save favorites, and attachments stop working.
 - `Attachment.swift`: reads files, clipboard images and drops into attachments.
