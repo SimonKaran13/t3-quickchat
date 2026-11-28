@@ -30,6 +30,10 @@ For development, run `swift run`.
 | ⌘N | New chat |
 | ⌘O | Open the thread in T3 Code |
 | Esc / click away | Hide (the conversation is kept until ⌘N) |
+| Drag the bar | Move it (grab its edge, header, or the gap in the bottom row) |
+
+The bar opens with its input under the mouse pointer and nudges itself to stay on screen,
+including when it grows into a chat near the bottom edge.
 
 Before sending, the floating chips choose where a new thread runs: the project (above the
 bar), and for git projects the branch and **Current checkout** vs **New worktree** (below it,

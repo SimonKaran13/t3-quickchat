@@ -15,6 +15,8 @@ enum Theme {
 struct QuickChatView: View {
     @ObservedObject var store: ChatStore
     var onDismiss: () -> Void
+    /// Reports the height of everything drawn, so the panel can stay on screen as it grows.
+    var onContentHeight: (CGFloat) -> Void = { _ in }
 
     @FocusState private var composerFocused: Bool
     @State private var transcriptHeight: CGFloat = 0
@@ -22,6 +24,10 @@ struct QuickChatView: View {
     static let cardWidth: CGFloat = 560
     static let outerPadding: CGFloat = 40 // room for shadows inside the transparent panel
     static var width: CGFloat { cardWidth + outerPadding * 2 }
+    private static let chipHeight: CGFloat = 24
+    private static let rowSpacing: CGFloat = 8
+    /// Distance from the top of the panel to the top of the card.
+    static var cardTopInset: CGFloat { outerPadding + chipHeight + rowSpacing }
     private let maxTranscriptHeight: CGFloat = 340
     private let cardShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
@@ -29,7 +35,7 @@ struct QuickChatView: View {
     private var showsGitChips: Bool { !store.hasConversation && store.isGitProject }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Self.rowSpacing) {
             HStack(spacing: 6) {
                 Spacer()
                 projectChip
@@ -72,6 +78,7 @@ struct QuickChatView: View {
             .animation(presented ? Motion.pop.delay(0.05) : Motion.out, value: presented)
         }
         .frame(width: Self.cardWidth)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onContentHeight($0) }
         .padding(Self.outerPadding)
         .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -101,6 +108,8 @@ struct QuickChatView: View {
             }
             composer
         }
+        // Empty parts of the card (its edges, the header, the gap in the bottom row) drag the bar.
+        .background(WindowDragArea())
         .background(Theme.card)
         .clipShape(cardShape)
         .overlay(
@@ -109,8 +118,8 @@ struct QuickChatView: View {
                 lineWidth: 1
             )
         )
-        .shadow(color: .black.opacity(0.28), radius: 2, y: 1)
-        .shadow(color: .black.opacity(0.5), radius: 28, y: 14)
+        .shadow(color: .black.opacity(0.22), radius: 1.5, y: 1)
+        .shadow(color: .black.opacity(0.26), radius: 12, y: 6)
     }
 
     private var header: some View {
@@ -121,6 +130,7 @@ struct QuickChatView: View {
                 .lineLimit(1)
                 .contentTransition(.opacity)
                 .animation(Motion.quick, value: store.threadTitle)
+                .allowsHitTesting(false) // so the header drags the bar
             Spacer(minLength: 8)
             IconButton(systemImage: "square.and.pencil", help: "New chat (⌘N)") { store.newChat() }
                 .keyboardShortcut("n", modifiers: .command)
@@ -530,7 +540,7 @@ private struct ModelPicker: View {
         .background(Theme.chip.opacity(0.82), in: shape)
         .clipShape(shape)
         .overlay(shape.strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
-        .shadow(color: .black.opacity(0.45), radius: 22, y: 10)
+        .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
         .animation(Motion.layout, value: providerId)
         .animation(Motion.layout, value: query)
         .animation(Motion.layout, value: store.model)
@@ -659,11 +669,23 @@ private struct Chip: View {
         .background(Theme.chip.opacity(0.96), in: shape)
         .overlay(shape.fill(Color.white.opacity(hovering && showsChevron ? 0.06 : 0)))
         .overlay(shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
-        .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
         .contentShape(shape)
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
     }
+}
+
+/// Mouse-downs that reach this view (nothing interactive is above it) drag the window.
+private struct WindowDragArea: NSViewRepresentable {
+    final class DragView: NSView {
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+    }
+
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ nsView: DragView, context: Context) {}
 }
 
 /// Shrinks slightly while pressed.
