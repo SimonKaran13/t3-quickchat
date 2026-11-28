@@ -26,6 +26,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.show()
             store.draft = prompt
             store.submit()
+        } else if ProcessInfo.processInfo.environment["T3QC_SHOW"] != nil {
+            // Debug aid: T3QC_SHOW=1 opens the bar; T3QC_SHOW=picker also opens the model picker.
+            if let name = ProcessInfo.processInfo.environment["T3QC_PROJECT"],
+               let project = config.projects.first(where: { $0.name == name }) {
+                store.select(project: project)
+            }
+            controller.show()
+            if ProcessInfo.processInfo.environment["T3QC_SHOW"] == "picker" { store.modelPickerOpen = true }
         } else if !UserDefaults.standard.bool(forKey: "launchedBefore") {
             // Open once on first launch so it's obvious the app is running.
             UserDefaults.standard.set(true, forKey: "launchedBefore")

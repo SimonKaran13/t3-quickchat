@@ -34,6 +34,17 @@ final class ChatStore: ObservableObject {
     @Published private(set) var config: QuickChatConfig
     @Published private(set) var workingSince: Date?
 
+    // Composer selections for the next new thread.
+    @Published private(set) var catalog = ModelCatalog()
+    @Published var model: ModelChoice?
+    @Published var effort: String?
+    @Published var useWorktree = false
+    @Published var baseBranch: String?
+    @Published private(set) var currentBranch: String?
+    @Published private(set) var branches: [String] = []
+    @Published var modelPickerOpen = false
+    let machineName = Host.current().localizedName ?? "This Mac"
+
     /// Bumped whenever the panel opens so the view can focus the composer.
     let focusRequests = PassthroughSubject<Void, Never>()
 
@@ -46,6 +57,48 @@ final class ChatStore: ObservableObject {
         self.config = config
         client = T3Client(path: config.t3Path)
         project = config.projects[0]
+        reloadCatalog()
+        refreshBranches()
+    }
+
+    func reloadCatalog() {
+        catalog = ModelCatalog.load()
+        if let configured = config.provider.flatMap({ p in config.model.flatMap { catalog.model(provider: p, slug: $0) } }) {
+            select(model: model ?? configured)
+        } else {
+            select(model: model ?? catalog.defaultModel)
+        }
+    }
+
+    func select(model choice: ModelChoice?) {
+        model = choice
+        if let effort, choice?.efforts.contains(where: { $0.id == effort }) == true { return }
+        effort = choice?.defaultEffort
+    }
+
+    func select(project choice: QuickChatProject) {
+        project = choice
+        refreshBranches()
+    }
+
+    func refreshBranches() {
+        let path = project.cliTarget
+        Task.detached {
+            let current = GitInfo.currentBranch(at: path)
+            let recent = GitInfo.recentBranches(at: path)
+            await MainActor.run {
+                self.currentBranch = current
+                self.branches = recent
+                if self.baseBranch == nil || !recent.contains(self.baseBranch!) { self.baseBranch = current ?? recent.first }
+            }
+        }
+    }
+
+    var isGitProject: Bool { currentBranch != nil || !branches.isEmpty }
+
+    var effortLabel: String? {
+        guard let effort else { return nil }
+        return model?.efforts.first { $0.id == effort }?.label
     }
 
     var hasConversation: Bool { threadId != nil || !messages.isEmpty || phase != .idle }
@@ -55,7 +108,8 @@ final class ChatStore: ObservableObject {
     func apply(config: QuickChatConfig) {
         self.config = config
         client = T3Client(path: config.t3Path)
-        if !config.projects.contains(project) { project = config.projects[0] }
+        if !config.projects.contains(project) { select(project: config.projects[0]) }
+        reloadCatalog()
     }
 
     func submit() {
@@ -72,9 +126,16 @@ final class ChatStore: ObservableObject {
                 if let threadId {
                     runId = try await client.send(threadId: threadId, message: text)
                 } else {
-                    let launch = try await client.startThread(
-                        project: project, message: text, provider: config.provider, model: config.model
-                    )
+                    var options = T3Client.StartOptions()
+                    if let model {
+                        options.provider = model.provider
+                        options.model = model.slug
+                        if let id = model.effortOptionId, let effort { options.effort = (id, effort) }
+                    }
+                    if useWorktree, currentBranch != nil || baseBranch != nil {
+                        options.worktreeBase = baseBranch ?? currentBranch
+                    }
+                    let launch = try await client.startThread(project: project, message: text, options: options)
                     threadId = launch.threadId
                     threadLink = launch.link
                     threadTitle = launch.title

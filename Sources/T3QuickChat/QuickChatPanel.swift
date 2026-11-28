@@ -19,7 +19,8 @@ final class QuickChatPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false // the SwiftUI content draws its own shadows
+        appearance = NSAppearance(named: .darkAqua)
         hidesOnDeactivate = false
         isMovableByWindowBackground = true
         isReleasedWhenClosed = false
@@ -56,7 +57,15 @@ final class QuickChatController {
         hosting = NSHostingView(rootView: AnyView(root))
         hosting.sizingOptions = []
         panel.contentView = hosting
-        panel.onCancel = { [weak self] in self?.hide() }
+        panel.onCancel = { [weak self] in
+            guard let self else { return }
+            if self.store.modelPickerOpen {
+                self.store.modelPickerOpen = false
+                self.store.focusRequests.send()
+            } else {
+                self.hide()
+            }
+        }
         panel.onResignKey = { [weak self] in self?.hide() }
     }
 
@@ -67,6 +76,7 @@ final class QuickChatController {
     }
 
     func show() {
+        if !store.hasConversation { store.refreshBranches() }
         positionOnActiveScreen()
         panel.makeKeyAndOrderFront(nil)
         store.focusRequests.send()
@@ -74,6 +84,7 @@ final class QuickChatController {
 
     func hide() {
         guard panel.isVisible else { return }
+        store.modelPickerOpen = false
         panel.orderOut(nil)
     }
 
@@ -83,7 +94,7 @@ final class QuickChatController {
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         guard let visible = screen?.visibleFrame else { return }
         let width = QuickChatView.width
-        let top = visible.maxY - visible.height * 0.2
+        let top = visible.maxY - visible.height * 0.2 + QuickChatView.outerPadding
         let frame = NSRect(x: visible.midX - width / 2, y: top - contentHeight, width: width, height: contentHeight)
         panel.setFrame(frame, display: true)
     }

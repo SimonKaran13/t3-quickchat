@@ -31,7 +31,12 @@ For development, run `swift run`.
 | ⌘O | Open the thread in T3 Code |
 | Esc / click away | Hide (the conversation is kept until ⌘N) |
 
-The folder chip picks the project a new thread starts in. When an agent stops to ask a
+Before sending, the floating chips choose where a new thread runs: the project (above the
+bar), and for git projects the branch and **Current checkout** vs **New worktree** (below it,
+where the branch becomes the worktree's base). The model pill opens a picker with your T3 Code
+model catalog, favorites, and reasoning effort, read from `~/.t3/userdata`.
+
+The project a new thread starts in is picked with the folder chip. When an agent stops to ask a
 question or request approval, the bar links you to T3 Code to answer.
 
 ## Configure

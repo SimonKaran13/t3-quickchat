@@ -51,11 +51,22 @@ struct T3Client {
         executablePath = (path as NSString).expandingTildeInPath
     }
 
-    func startThread(project: QuickChatProject, message: String, provider: String?, model: String?) async throws -> T3Launch {
+    struct StartOptions {
+        var provider: String?
+        var model: String?
+        /// (option id, value), e.g. ("effort", "high"). Needs provider and model.
+        var effort: (String, String)?
+        /// Base branch for a new worktree; nil runs in the project's current checkout.
+        var worktreeBase: String?
+    }
+
+    func startThread(project: QuickChatProject, message: String, options: StartOptions) async throws -> T3Launch {
         var args = ["thread", "start", "--json", "--generate-title"]
-        if let provider, let model {
+        if let provider = options.provider, let model = options.model {
             args += ["--provider", provider, "--model", model]
+            if let (id, value) = options.effort { args += ["--option", "\(id)=\(value)"] }
         }
+        if let base = options.worktreeBase { args += ["--worktree", base] }
         args += [project.cliTarget, "-"]
         let json = try await runJSON(args, input: message)
         guard let threadId = json["threadId"] as? String else {
