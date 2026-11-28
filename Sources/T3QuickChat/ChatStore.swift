@@ -58,6 +58,8 @@ final class ChatStore: ObservableObject {
     @Published private(set) var sentAttachments: [Int: [ComposerAttachment]] = [:]
     /// Why something couldn't be attached.
     @Published var attachmentNotice: String?
+    /// Set by the composer: puts inline chips for these attachments at its cursor.
+    var insertChips: (([ComposerAttachment]) -> Void)?
     @Published var useWorktree = false
     @Published var baseBranch: String?
     @Published private(set) var currentBranch: String?
@@ -286,17 +288,44 @@ final class ChatStore: ObservableObject {
             added = Array(added.prefix(max(room, 0)))
             problem = problem ?? "A message takes up to \(ComposerAttachment.maxCount) attachments."
         }
+        // As in T3 Code: a file goes into the text as a chip where the cursor is. An image
+        // shows as a thumbnail, and also gets a chip when it lands in text already written.
+        let hasText = !ContextReference.stripped(draft).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let inline = added.filter { !$0.isImage || hasText }
         withAnimation(Motion.layout) {
             attachments += added
             attachmentNotice = problem
+        }
+        if !inline.isEmpty {
+            if let insertChips {
+                insertChips(inline)
+            } else {
+                // No composer on screen yet: put the references at the end of the draft.
+                let separator = draft.isEmpty || draft.hasSuffix(" ") || draft.hasSuffix("\n") ? "" : " "
+                draft += separator + inline.map(\.markup).joined(separator: " ") + " "
+            }
         }
         focusRequests.send()
     }
 
     func removeAttachment(_ id: UUID) {
+        guard let attachment = attachments.first(where: { $0.id == id }) else { return }
         withAnimation(Motion.layout) {
             attachments.removeAll { $0.id == id }
             attachmentNotice = nil
+        }
+        draft = ContextReference.removing(contextId: attachment.contextId, from: draft)
+    }
+
+    /// The composer's text changed. A file lives only as its chip, so deleting the chip
+    /// removes the file; images stay until their thumbnail is removed.
+    func draftEdited(_ text: String) {
+        if draft != text { draft = text }
+        let referenced = ContextReference.contextIds(in: text)
+        if attachments.contains(where: { !$0.isImage && !referenced.contains($0.contextId) }) {
+            withAnimation(Motion.layout) {
+                attachments.removeAll { !$0.isImage && !referenced.contains($0.contextId) }
+            }
         }
     }
 
@@ -316,7 +345,8 @@ final class ChatStore: ObservableObject {
         withAnimation(Motion.layout) {
             attachments = []
             attachmentNotice = nil
-            if !files.isEmpty { sentAttachments[messages.count] = files }
+            let images = files.filter(\.isImage)
+            if !images.isEmpty { sentAttachments[messages.count] = images }
             messages.append(T3Message(id: "m\(messages.count)", role: "user", text: text, runId: nil))
             phase = .sending
         }
@@ -329,15 +359,20 @@ final class ChatStore: ObservableObject {
                 } else {
                     // The CLI can't carry attachments; these go through the server's RPC.
                     expectation = .newerThan(latestRunId)
-                    try await sendWithAttachments(text, files: files.map(\.outgoing), queue: wasBusy)
+                    let referenced = ContextReference.contextIds(in: text)
+                    let outgoing = files.map { $0.outgoing(inline: referenced.contains($0.contextId)) }
+                    try await sendWithAttachments(text, files: outgoing, queue: wasBusy)
                 }
                 phase = .working
                 workingSince = Date()
                 startPolling(expecting: expectation)
             } catch {
                 phase = .failed(error.localizedDescription)
-                // Hand the attachments back so they aren't lost with the failed send.
-                if !files.isEmpty, attachments.isEmpty { attachments = files }
+                // Hand the message back so the attachments aren't lost with the failed send.
+                if !files.isEmpty, attachments.isEmpty, draft.isEmpty {
+                    attachments = files
+                    draft = text
+                }
             }
         }
     }

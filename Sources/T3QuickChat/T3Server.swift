@@ -409,11 +409,15 @@ actor T3Server {
         worktreeBase: String?
     ) async throws -> String {
         let projectId = try await projectId(for: project)
-        let uploaded = try await upload(attachments)
+        let (uploaded, context) = try await upload(attachments)
         let threadId = UUID().uuidString.lowercased()
-        let firstLine = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+        // Titled by what was written, not by the reference markup around attachments.
+        let firstLine = ContextReference.stripped(text).split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
         let title = String((firstLine ?? attachments.first?.name ?? "New thread").prefix(80))
         let workspace: [String: Any] = worktreeBase.map { ["type": "worktree", "baseRef": $0] } ?? ["type": "root"]
+        var message: [String: Any] = ["messageId": UUID().uuidString.lowercased(), "text": text, "attachments": uploaded]
+        if let context { message["context"] = context }
         let payload: [String: Any] = [
             "commandId": UUID().uuidString.lowercased(),
             "creationSource": "web",
@@ -425,7 +429,7 @@ actor T3Server {
             "runtimeMode": runtimeMode,
             "interactionMode": "default",
             "workspaceStrategy": workspace,
-            "initialMessage": ["messageId": UUID().uuidString.lowercased(), "text": text, "attachments": uploaded] as [String: Any],
+            "initialMessage": message,
         ]
         let reply = try await call("orchestration.launchThread", payload: payload)
         return (reply as? [String: Any])?["threadId"] as? String ?? threadId
@@ -433,8 +437,8 @@ actor T3Server {
 
     /// Sends a follow-up with attachments. `queue` holds it until the running turn ends.
     func sendMessage(threadId: String, text: String, attachments: [OutgoingAttachment], queue: Bool) async throws {
-        let uploaded = try await upload(attachments)
-        let payload: [String: Any] = [
+        let (uploaded, context) = try await upload(attachments)
+        var payload: [String: Any] = [
             "type": "message.dispatch",
             "commandId": UUID().uuidString.lowercased(),
             "createdBy": "user",
@@ -445,12 +449,16 @@ actor T3Server {
             "attachments": uploaded,
             "dispatchMode": ["type": queue ? "queue_after_active" : "start_immediately"],
         ]
+        if let context { payload["context"] = context }
         _ = try await call("orchestration.dispatchCommand", payload: payload)
     }
 
-    private func upload(_ attachments: [OutgoingAttachment]) async throws -> [[String: Any]] {
+    /// Uploads each attachment. Returns the message's attachment list, and the context records
+    /// that tie references in the text to the uploads, when the text has any.
+    private func upload(_ attachments: [OutgoingAttachment]) async throws -> (attachments: [[String: Any]], context: [String: Any]?) {
         let origin = try serverOrigin()
         var result: [[String: Any]] = []
+        var records: [[String: Any]] = []
         for attachment in attachments {
             let type = attachment.isImage ? "image" : "file"
             let name = String(attachment.name.prefix(255))
@@ -474,8 +482,14 @@ actor T3Server {
                 throw T3ServerError.rpc("Uploading \"\(name)\" failed (\(status)).")
             }
             result.append(["type": type, "id": attachmentId, "name": name, "mimeType": mimeType, "sizeBytes": attachment.data.count])
+            if let contextId = attachment.contextId {
+                records.append([
+                    "version": 1, "contextId": contextId, "label": attachment.label, "kind": type,
+                    "attachmentId": attachmentId, "name": name, "mimeType": mimeType, "sizeBytes": attachment.data.count,
+                ])
+            }
         }
-        return result
+        return (result, records.isEmpty ? nil : ["version": 1, "records": records])
     }
 
     /// The T3 Code project a path belongs to. Also accepts a project id.

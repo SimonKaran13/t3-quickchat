@@ -51,10 +51,16 @@ Add files and images to a message three ways:
 - **Drag and drop** onto the bar. Starting a drag in another app would normally hide the
   bar, so it stays up while the mouse button is held and for a moment after a drag.
 
-Attachments show as chips above the input; hover one to remove it. Images go to the model
-as images (GIF, JPEG, PNG and WebP as they are, anything else converted to PNG, up to 10 MB
-each). Other files are stored by T3 Code and handed to the agent by path (up to 50 MB each).
-A message can be attachments alone.
+As in T3 Code, a file lands in the text itself: it becomes an inline chip where the cursor
+is, or where you drop it, so you can write around it ("compare [a.csv] with [b.csv]").
+Delete the chip to remove the file. An image shows as a thumbnail above the input, and also
+gets a chip when it's added to text you've already written; hover the thumbnail to remove it.
+
+The message is sent the way T3 Code sends it: the text carries a reference for each chip
+(`[notes.txt](t3-context://v1/file/…)`), tied to the uploaded attachment. Images go to the
+model as images (GIF, JPEG, PNG and WebP as they are, anything else converted to PNG, up to
+10 MB each). Other files are stored by T3 Code and handed to the agent by path (up to 50 MB
+each). A message can be attachments alone.
 
 ### Model picker
 
@@ -132,6 +138,8 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
   bar then falls back to the model manifest and settings T3 Code keeps in `~/.t3/userdata`,
   which list fewer models and can't save favorites, and attachments stop working.
 - `Attachment.swift`: reads files, clipboard images and drops into attachments.
+- `ComposerEditor.swift`: the message field, an `NSTextView` whose inline chips are text
+  attachments, kept in step with the draft's reference markup.
 - `ModelPickerView.swift`: the picker.
 - `ChatStore.swift`: starts or continues a thread, then polls `t3 thread show` every 0.8s
   until the run settles. Replies arrive a message at a time, not token by token.

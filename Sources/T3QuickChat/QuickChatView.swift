@@ -25,9 +25,9 @@ struct QuickChatView: View {
     /// Called after files are dropped on the bar, so it can take keyboard focus back.
     var onDropAccepted: () -> Void = {}
 
-    @FocusState private var composerFocused: Bool
     @State private var transcriptHeight: CGFloat = 0
     @State private var dropTargeted = false
+    @State private var editorHeight = ComposerEditor.lineHeight
 
     static let cardWidth: CGFloat = 560
     static let outerPadding: CGFloat = 40 // room for shadows inside the transparent panel
@@ -92,19 +92,11 @@ struct QuickChatView: View {
         })
         .animation(Motion.layout, value: store.hasConversation)
         .animation(Motion.layout, value: store.isGitProject)
-        .onReceive(store.focusRequests) { _ in
-            DispatchQueue.main.async { composerFocused = true }
-        }
-        .onAppear { composerFocused = true }
-        // Clicking back into the composer leaves the picker.
-        .onChange(of: composerFocused) { _, focused in
-            if focused, store.modelPickerOpen { withAnimation(Motion.out) { store.modelPickerOpen = false } }
-        }
     }
 
     private func closePicker() {
         withAnimation(Motion.out) { store.modelPickerOpen = false }
-        composerFocused = true
+        store.focusRequests.send()
     }
 
     // MARK: Card
@@ -278,10 +270,12 @@ struct QuickChatView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !store.attachments.isEmpty {
+            // Images show as thumbnails; files sit in the text as chips.
+            let images = store.attachments.filter(\.isImage)
+            if !images.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(store.attachments) { attachment in
+                        ForEach(images) { attachment in
                             AttachmentChip(attachment: attachment) { store.removeAttachment(attachment.id) }
                                 .transition(.scale(scale: 0.8).combined(with: .opacity))
                         }
@@ -301,20 +295,27 @@ struct QuickChatView: View {
                     .padding(.top, 10)
                     .transition(.opacity)
             }
-            TextField(
-                "",
-                text: $store.draft,
-                prompt: Text(store.hasConversation ? "Ask a follow-up…" : "Do anything…").foregroundStyle(Theme.tertiary),
-                axis: .vertical
+            ComposerEditor(
+                store: store,
+                onFocus: {
+                    // Clicking back into the composer leaves the picker.
+                    if store.modelPickerOpen { withAnimation(Motion.out) { store.modelPickerOpen = false } }
+                },
+                onDragTargeted: { dropTargeted = $0 },
+                onDropped: onDropAccepted,
+                height: $editorHeight
             )
-            .textFieldStyle(.plain)
-            .font(.system(size: 15))
-            .foregroundStyle(Theme.text)
-            .lineLimit(1 ... 8)
-            .focused($composerFocused)
-            .onSubmit { store.submit() }
+            .frame(height: min(editorHeight, ComposerEditor.lineHeight * 8 + 14))
+            .overlay(alignment: .topLeading) {
+                if store.draft.isEmpty {
+                    Text(store.hasConversation ? "Ask a follow-up…" : "Do anything…")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.tertiary)
+                        .allowsHitTesting(false)
+                }
+            }
             .padding(.horizontal, 18)
-            .padding(.top, store.attachments.isEmpty && store.attachmentNotice == nil ? 15 : 10)
+            .padding(.top, images.isEmpty && store.attachmentNotice == nil ? 15 : 10)
 
             HStack(spacing: 6) {
                 IconButton(systemImage: "plus", size: 14, help: "Attach files (or paste, or drop them here)", action: onAttach)
@@ -608,7 +609,7 @@ private struct MessageRow: View {
                     }
                 }
                 if !message.text.isEmpty {
-                    Text(message.text)
+                    Text(ReferenceText.attributed(message.text))
                         .font(.system(size: 13.5))
                         .foregroundStyle(Theme.text)
                         .textSelection(.enabled)

@@ -16,8 +16,24 @@ struct ComposerAttachment: Identifiable, Equatable {
 
     var sizeLabel: String { ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file) }
 
-    /// What crosses to the server actor.
-    var outgoing: OutgoingAttachment { OutgoingAttachment(name: name, mimeType: mimeType, data: data, isImage: isImage) }
+    /// Identifies this attachment inside the message text, as T3 Code does: "file_<id>".
+    var contextId: String { "\(isImage ? "image" : "file")_\(id.uuidString.lowercased())" }
+
+    /// The name as it may appear in a reference: no brackets, backslashes or line breaks.
+    var label: String {
+        let cleaned = name.replacingOccurrences(of: #"[\[\]\\\r\n]"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        return cleaned.isEmpty ? (isImage ? "image" : "file") : String(cleaned.prefix(200))
+    }
+
+    /// How the draft text refers to this attachment; the composer shows it as an inline chip.
+    var markup: String { "\(isImage ? "!" : "")[\(label)](t3-context://v1/\(isImage ? "image" : "file")/\(contextId))" }
+
+    /// What crosses to the server actor. `inline` says the message text refers to it.
+    func outgoing(inline: Bool) -> OutgoingAttachment {
+        OutgoingAttachment(name: name, mimeType: mimeType, data: data, isImage: isImage, contextId: inline ? contextId : nil, label: label)
+    }
 
     // T3 Code's limits for one message.
     static let maxImageBytes = 10 * 1024 * 1024
@@ -131,4 +147,7 @@ struct OutgoingAttachment: Sendable {
     let mimeType: String
     let data: Data
     let isImage: Bool
+    /// Set when the message text carries a reference to this attachment.
+    let contextId: String?
+    let label: String
 }
