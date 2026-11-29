@@ -81,23 +81,12 @@ struct MarkdownTable {
 
 enum MarkdownParser {
     static func parse(_ text: String) -> [MarkdownBlock] {
-        // Tabs count as four spaces of indentation, but fenced code keeps its own tabs so a
-        // copied Makefile or Go snippet still works.
-        var fence: String?
+        // Lines stay raw all the way down, so fenced code keeps its tabs (a copied Makefile
+        // still works) even inside lists and quotes. Block tests read tabs as four spaces.
         let lines = text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: false)
-            .map { raw -> String in
-                let line = String(raw)
-                let expanded = line.replacingOccurrences(of: "\t", with: "    ")
-                if let marker = fence {
-                    let t = expanded.trimmingCharacters(in: .whitespaces)
-                    if t.hasPrefix(marker), t.allSatisfy({ $0 == marker.first }) { fence = nil }
-                    return fence == nil ? expanded : line
-                }
-                if let opening = fenceOpening(expanded) { fence = opening.marker }
-                return expanded
-            }
+            .map(String.init)
         return parseBlocks(lines)
     }
 
@@ -115,7 +104,7 @@ enum MarkdownParser {
         }
 
         while i < lines.count {
-            let line = lines[i]
+            let line = expandTabs(lines[i])
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
             if trimmed.isEmpty {
@@ -131,7 +120,7 @@ enum MarkdownParser {
                 i += 1
                 while i < lines.count {
                     let candidate = lines[i]
-                    let t = candidate.trimmingCharacters(in: .whitespaces)
+                    let t = expandTabs(candidate).trimmingCharacters(in: .whitespaces)
                     if t.hasPrefix(fence.marker), t.allSatisfy({ $0 == fence.marker.first }) {
                         i += 1
                         break
@@ -171,7 +160,7 @@ enum MarkdownParser {
             }
 
             // Table: a row with pipes followed by a delimiter row.
-            if i + 1 < lines.count, line.contains("|"), let alignments = delimiterRow(lines[i + 1]) {
+            if i + 1 < lines.count, line.contains("|"), let alignments = delimiterRow(expandTabs(lines[i + 1])) {
                 let header = splitRow(line)
                 if header.count == alignments.count {
                     flushParagraph()
@@ -179,7 +168,7 @@ enum MarkdownParser {
                     var source = [line, lines[i + 1]]
                     i += 2
                     while i < lines.count {
-                        let row = lines[i]
+                        let row = expandTabs(lines[i])
                         let t = row.trimmingCharacters(in: .whitespaces)
                         if t.isEmpty || !row.contains("|") || startsBlock(row) { break }
                         var cells = splitRow(row)
@@ -258,6 +247,7 @@ enum MarkdownParser {
     }
 
     static func listMarker(_ line: String) -> ListMarker? {
+        let line = expandTabs(line)
         guard let match = line.wholeMatch(of: #/( *)([-*+]|\d{1,9}[.)])( +|$)(.*)/#) else { return nil }
         let indent = match.1.count
         let marker = String(match.2)
@@ -339,25 +329,48 @@ enum MarkdownParser {
 
     // MARK: Line tests
 
-    static func indentation(_ line: String) -> Int {
-        line.prefix { $0 == " " }.count
+    static func expandTabs(_ line: String) -> String {
+        line.replacingOccurrences(of: "\t", with: "    ")
     }
 
+    /// Leading indentation in columns, a tab counting as four.
+    static func indentation(_ line: String) -> Int {
+        var columns = 0
+        for ch in line {
+            if ch == " " { columns += 1 } else if ch == "\t" { columns += 4 } else { break }
+        }
+        return columns
+    }
+
+    /// Removes up to `count` columns of indentation; a tab only partly removed leaves spaces.
     static func dropIndent(_ line: String, upTo count: Int) -> String {
-        String(line.dropFirst(min(count, indentation(line))))
+        var removed = 0
+        var rest = Substring(line)
+        while removed < count, let ch = rest.first, ch == " " || ch == "\t" {
+            let width = ch == "\t" ? 4 : 1
+            rest = rest.dropFirst()
+            if removed + width > count {
+                return String(repeating: " ", count: removed + width - count) + rest
+            }
+            removed += width
+        }
+        return String(rest)
     }
 
     static func fenceOpening(_ line: String) -> (marker: String, language: String, indent: Int)? {
+        let line = expandTabs(line)
         guard let match = line.wholeMatch(of: #/( {0,3})(`{3,}|~{3,})\s*([^`\s]*).*/#) else { return nil }
         return (String(match.2), String(match.3), match.1.count)
     }
 
     static func atxHeading(_ line: String) -> (level: Int, text: String)? {
+        let line = expandTabs(line)
         guard let match = line.wholeMatch(of: #/ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*/#) else { return nil }
         return (match.1.count, String(match.2 ?? ""))
     }
 
     static func isRule(_ line: String) -> Bool {
+        let line = expandTabs(line)
         guard indentation(line) < 4 else { return false }
         let compact = line.filter { $0 != " " }
         guard compact.count >= 3, let first = compact.first, "-*_".contains(first) else { return false }
@@ -390,7 +403,8 @@ enum MarkdownParser {
         return alignments
     }
 
-    /// Splits a table row on pipes that are neither escaped nor inside code spans.
+    /// Splits a table row on unescaped pipes. As in GFM, a pipe inside a code span splits too
+    /// unless escaped.
     static func splitRow(_ line: String) -> [String] {
         var row = line.trimmingCharacters(in: .whitespaces)
         if row.hasPrefix("|") { row.removeFirst() }
@@ -398,7 +412,6 @@ enum MarkdownParser {
 
         var cells: [String] = []
         var cell = ""
-        var inCode = false
         var escaped = false
         for ch in row {
             if escaped {
@@ -407,10 +420,7 @@ enum MarkdownParser {
                 escaped = false
             } else if ch == "\\" {
                 escaped = true
-            } else if ch == "`" {
-                inCode.toggle()
-                cell.append(ch)
-            } else if ch == "|", !inCode {
+            } else if ch == "|" {
                 cells.append(cell.trimmingCharacters(in: .whitespaces))
                 cell = ""
             } else {
