@@ -28,7 +28,10 @@ If **⌥Space** does nothing, another app already owns it (Raycast and ChatGPT b
 by default) and macOS doesn't report the clash. Pick another from the menu bar icon →
 **Shortcut**.
 
-**Update:** menu bar icon → **Check for Updates…**, or run the install command again.
+**Updates** install themselves. The bar looks for a new release at launch and every six
+hours, and installs it once you aren't using the bar (it's hidden, with no draft and no reply
+on the way), then restarts. Turn that off with **Update Automatically** in the menu bar
+icon's menu; **Check for Updates…** or running the install command again updates by hand.
 
 **Uninstall:**
 
@@ -204,6 +207,7 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
   attachments, kept in step with the draft's reference markup.
 - `ModelPickerView.swift`: the picker.
 - `Updater.swift`: asks GitHub for the latest release and re-runs `install.sh` to update.
+  The installer's output goes to `/tmp/t3-quickchat-update.log`.
 - `ChatStore.swift`: starts or continues a thread, then polls `t3 thread show` every 0.8s
   until the run settles. Replies arrive a message at a time, not token by token.
 

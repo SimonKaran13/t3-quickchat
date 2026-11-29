@@ -14,8 +14,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launchAtLoginItem: NSMenuItem!
     private var shortcutMenu: NSMenu!
     private var updateItem: NSMenuItem!
+    private var autoUpdateItem: NSMenuItem!
     /// A release newer than this build, once one has been seen.
     private var availableUpdate: String?
+    private var updateTimer: Timer?
+    private var lastUpdateCheck = Date.distantPast
+    /// When the bar was last opened or closed, so an update doesn't restart it mid-use.
+    private var lastBarChange = Date()
+    private var barObserver: AnyCancellable?
     private var toggleSignal: DispatchSourceSignal?
     private var debugFollowUp: AnyCancellable?
 
@@ -28,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setUpStatusItem()
         registerHotKey()
-        checkForUpdateQuietly()
+        startUpdateSchedule()
 
         // `kill -USR1 <pid>` toggles the bar, for scripting it from other tools.
         signal(SIGUSR1, SIG_IGN)
@@ -135,13 +141,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Updates
 
-    private func checkForUpdateQuietly() {
-        guard let current = Updater.currentVersion else { return }
-        Task {
-            guard let latest = await Updater.latestVersion(), Updater.isNewer(latest, than: current) else { return }
-            availableUpdate = latest
-            updateItem.title = "Update to \(latest)…"
+    private static let autoUpdateOffKey = "autoUpdateOff"
+    private static let attemptedUpdateKey = "attemptedUpdate"
+    private static let attemptedUpdateAtKey = "attemptedUpdateAt"
+
+    private var updatesAutomatically: Bool { !UserDefaults.standard.bool(forKey: Self.autoUpdateOffKey) }
+
+    /// Looks for a release at launch and every six hours, and installs one once the bar is idle.
+    private func startUpdateSchedule() {
+        guard Updater.currentVersion != nil else { return }
+        barObserver = store.$presented.sink { [weak self] _ in self?.lastBarChange = Date() }
+        let timer = Timer(timeInterval: 300, repeats: true) { [weak self] _ in
+            DispatchQueue.main.async { self?.updateTick() }
         }
+        timer.tolerance = 60
+        RunLoop.main.add(timer, forMode: .common)
+        updateTimer = timer
+        updateTick()
+    }
+
+    private func updateTick() {
+        if availableUpdate != nil {
+            installWhenIdle()
+        } else if Date().timeIntervalSince(lastUpdateCheck) > 6 * 3600, let current = Updater.currentVersion {
+            lastUpdateCheck = Date()
+            Task {
+                guard let latest = await Updater.latestVersion(), Updater.isNewer(latest, than: current) else { return }
+                availableUpdate = latest
+                updateItem.title = "Update to \(latest)…"
+                installWhenIdle()
+            }
+        }
+    }
+
+    /// Installs a waiting update on its own, but only while nobody is using the bar: it restarts
+    /// the app, which would drop a draft or the conversation on screen.
+    private func installWhenIdle() {
+        guard updatesAutomatically, let latest = availableUpdate else { return }
+        // One automatic try per release per day, so a release that doesn't take can't loop.
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: Self.attemptedUpdateKey) == latest,
+           Date().timeIntervalSince1970 - defaults.double(forKey: Self.attemptedUpdateAtKey) < 24 * 3600 { return }
+        let settled = !store.hasConversation || Date().timeIntervalSince(lastBarChange) > 15 * 60
+        guard !store.presented, !store.isBusy, store.draft.isEmpty, store.attachments.isEmpty, settled else { return }
+        do {
+            try Updater.install()
+            defaults.set(latest, forKey: Self.attemptedUpdateKey)
+            defaults.set(Date().timeIntervalSince1970, forKey: Self.attemptedUpdateAtKey)
+        } catch {
+            NSLog("t3-quickchat: couldn't start the update: \(error.localizedDescription)")
+        }
+    }
+
+    @objc private func toggleAutoUpdate() {
+        UserDefaults.standard.set(updatesAutomatically, forKey: Self.autoUpdateOffKey)
+        installWhenIdle()
     }
 
     @objc private func checkForUpdates() {
@@ -204,6 +258,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         updateItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         menu.addItem(updateItem)
+        autoUpdateItem = NSMenuItem(title: "Update Automatically", action: #selector(toggleAutoUpdate), keyEquivalent: "")
+        menu.addItem(autoUpdateItem)
         let version = NSMenuItem(title: "Version \(Updater.currentVersion ?? "dev")", action: nil, keyEquivalent: "")
         version.isEnabled = false
         menu.addItem(version)
@@ -288,6 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         launchAtLoginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        autoUpdateItem.state = updatesAutomatically ? .on : .off
         rebuildShortcutMenu()
     }
 }
