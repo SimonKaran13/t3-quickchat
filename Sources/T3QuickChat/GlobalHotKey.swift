@@ -35,6 +35,22 @@ final class GlobalHotKey {
         if let handlerRef { RemoveEventHandler(handlerRef) }
     }
 
+    /// Shortcuts offered in the menu and by `t3qc hotkey --ask`. Any other can be typed.
+    static let presets = ["option+space", "ctrl+space", "option+cmd+space", "shift+cmd+space", "cmd+space"]
+
+    /// In words, e.g. "Option+Space".
+    static func spelledOut(_ shortcut: String) -> String {
+        shortcut.lowercased().split(separator: "+").map { part -> String in
+            switch part.trimmingCharacters(in: .whitespaces) {
+            case "ctrl", "control": return "Control"
+            case "option", "opt", "alt": return "Option"
+            case "shift": return "Shift"
+            case "cmd", "command": return "Command"
+            case let key: return key.count == 1 ? key.uppercased() : key.capitalized
+            }
+        }.joined(separator: "+")
+    }
+
     /// Human-readable form, e.g. "⌥Space".
     static func display(_ shortcut: String) -> String {
         let parts = shortcut.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }

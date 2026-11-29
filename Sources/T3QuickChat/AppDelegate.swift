@@ -43,6 +43,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         source.resume()
         toggleSignal = source
 
+        // The `t3qc` command asks the running app to pick up a new config or toggle the bar.
+        let center = DistributedNotificationCenter.default()
+        center.addObserver(self, selector: #selector(reloadConfig), name: CLI.reloadNotification, object: nil)
+        center.addObserver(self, selector: #selector(toggleFromCommandLine), name: CLI.toggleNotification, object: nil)
+
         // Debug aid: T3QC_ATTACH="path,path" starts with those files attached.
         if let paths = ProcessInfo.processInfo.environment["T3QC_ATTACH"], !paths.isEmpty {
             store.attach(urls: paths.split(separator: ",").map { URL(fileURLWithPath: String($0)) })
@@ -111,9 +116,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Shortcuts offered in the menu. Anything else can be set in the config file.
-    private static let shortcutPresets = ["option+space", "ctrl+space", "option+cmd+space", "shift+cmd+space", "cmd+space"]
-
     @objc private func chooseShortcut(_ sender: NSMenuItem) {
         guard let shortcut = sender.representedObject as? String else { return }
         config.hotkey = shortcut
@@ -124,7 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func rebuildShortcutMenu() {
         shortcutMenu.removeAllItems()
         let current = GlobalHotKey.display(config.hotkey)
-        var shortcuts = Self.shortcutPresets
+        var shortcuts = GlobalHotKey.presets
         if !shortcuts.contains(where: { GlobalHotKey.display($0) == current }) { shortcuts.insert(config.hotkey, at: 0) }
         for shortcut in shortcuts {
             let item = NSMenuItem(title: GlobalHotKey.display(shortcut), action: #selector(chooseShortcut(_:)), keyEquivalent: "")
@@ -271,6 +273,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openPanel() { controller.show() }
+
+    @objc private func toggleFromCommandLine() { controller.toggle() }
 
     @objc private func openT3() {
         T3App.launch(named: config.t3AppName)

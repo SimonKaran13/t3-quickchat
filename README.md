@@ -17,27 +17,54 @@ This is an unofficial community project. It isn't made or endorsed by the T3 Cod
 curl -fsSL https://raw.githubusercontent.com/SimonKaran13/t3-quickchat/main/install.sh | sh
 ```
 
-That downloads the latest release into `~/Applications` and launches it. A menu bar icon
-appears and the bar opens once so you can see it's running. Turn on **Launch at Login** from
-the icon's menu.
+The installer:
 
-You need macOS 14 or later and [T3 Code](https://t3.codes), opened at least once (it
-installs the `~/.t3/bin/t3` command the bar talks to). Apple Silicon and Intel both work.
+1. Downloads the latest release.
+2. Checks that T3 Code is installed and recent enough. If it isn't, it says what to fix and
+   asks before installing anyway.
+3. Installs the app into `~/Applications` and the `t3qc` command into a folder on your PATH.
+4. On a first install, asks which shortcut should open the bar. It marks the ones it knows
+   are taken (a macOS shortcut such as Spotlight's, or ⌥Space while Raycast or ChatGPT runs).
+5. Launches the app. A menu bar icon appears and the bar opens once so you can see it's
+   running. Turn on **Launch at Login** from the icon's menu.
 
-If **⌥Space** does nothing, another app already owns it (Raycast and ChatGPT both use it
-by default) and macOS doesn't report the clash. Pick another from the menu bar icon →
-**Shortcut**.
+You need macOS 14 or later and [T3 Code](https://t3.codes) 0.1.13 or later, opened at least
+once (it installs the `~/.t3/bin/t3` command the bar talks to). Apple Silicon and Intel both
+work.
+
+If the shortcut does nothing, another app already owns it and macOS doesn't report the
+clash. Pick another with `t3qc hotkey --ask`, or from the menu bar icon → **Shortcut**.
+
+For a scripted install, set `T3QC_HOTKEY=ctrl+space` to choose the shortcut without being
+asked. The other options are listed at the top of [`install.sh`](install.sh).
 
 **Updates** install themselves. The bar looks for a new release at launch and every six
 hours, and installs it once you aren't using the bar (it's hidden, with no draft and no reply
 on the way), then restarts. Turn that off with **Update Automatically** in the menu bar
-icon's menu; **Check for Updates…** or running the install command again updates by hand.
+icon's menu; **Check for Updates…**, `t3qc update` or running the install command again
+updates by hand.
 
-**Uninstall:**
+**Uninstall:** `t3qc uninstall`, or:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/SimonKaran13/t3-quickchat/main/install.sh | sh -s -- --uninstall
 ```
+
+### The `t3qc` command
+
+| Command | What it does |
+| --- | --- |
+| `t3qc hotkey` | Show the shortcut that opens the bar |
+| `t3qc hotkey ctrl+space` | Set it. Takes effect at once, no restart |
+| `t3qc hotkey --ask` | Choose it from a list |
+| `t3qc toggle` | Show or hide the bar (starts the app if it isn't running) |
+| `t3qc doctor` | Check that T3 Code is installed and recent enough |
+| `t3qc update` | Install the latest release |
+| `t3qc uninstall` | Remove the app and the command |
+| `t3qc version` | Print the installed version |
+
+A shortcut is any mix of `cmd`, `option`, `ctrl` and `shift` plus one key: a letter, a digit,
+`space`, `return`, `tab`, `esc`, `f1`–`f12` or common punctuation.
 
 The app isn't signed with an Apple developer certificate. The install script avoids the
 Gatekeeper warning because files fetched with `curl` aren't quarantined; if you download
@@ -65,8 +92,8 @@ Needs the Xcode command line tools. For development, run `swift run`.
 
 | Key | Action |
 | --- | --- |
-| ⌥Space | Show / hide the bar (change it under **Shortcut** in the menu bar icon's menu) |
-| Return | Send (⌥Return for a new line) |
+| ⌥Space | Show / hide the bar (change it with `t3qc hotkey`, or under **Shortcut** in the menu bar icon's menu) |
+| Return | Send (⇧Return or ⌥Return for a new line) |
 | ⌘N | New chat |
 | ⌘O | Open the thread in T3 Code |
 | Esc / click away | Hide (the conversation is kept until ⌘N) |
@@ -148,7 +175,7 @@ default model with the options saved for it.
 | ⌘1 – ⌘9 | Pick one of the first nine models |
 | ⌘⇧↑ / ⌘⇧↓ | Previous / next provider |
 
-To toggle the bar from a script: `kill -USR1 $(pgrep -x T3QuickChat)`.
+To toggle the bar from a script: `t3qc toggle`.
 
 When an agent stops to ask a
 question or request approval, the bar links you to T3 Code to answer.
@@ -176,7 +203,7 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
   one is what the bar opens with. `path` is a folder inside a T3 Code project, or a project id.
 - `provider` / `model`: optional starting model, used until you pick one in the bar. Set both or neither.
 - `hotkey`: modifiers `cmd`, `option`, `ctrl`, `shift` plus a key (`space`, letters, digits, `f1`…).
-  The **Shortcut** menu writes this for you; edit it here for a combination the menu doesn't offer.
+  `t3qc hotkey` and the **Shortcut** menu write this for you.
 
 ## How it works
 
@@ -206,6 +233,10 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
 - `ComposerEditor.swift`: the message field, an `NSTextView` whose inline chips are text
   attachments, kept in step with the draft's reference markup.
 - `ModelPickerView.swift`: the picker.
+- `CLI.swift`: the `t3qc` command. It is the app's own binary started with `cli` as its first
+  argument, through a small launcher script the installer writes, so it shares the app's
+  config and shortcut parser. It reaches the running app with distributed notifications.
+  New commands go in its `commands` list.
 - `Updater.swift`: asks GitHub for the latest release and re-runs `install.sh` to update.
   The installer's output goes to `/tmp/t3-quickchat-update.log`.
 - `ChatStore.swift`: starts or continues a thread, then polls `t3 thread show` every 0.8s

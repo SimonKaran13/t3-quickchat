@@ -63,6 +63,8 @@ struct QuickChatConfig: Codable {
 
     static var fileURL: URL { directory.appendingPathComponent("config.json") }
 
+    static var exists: Bool { FileManager.default.fileExists(atPath: fileURL.path) }
+
     /// Loads the config, writing the defaults on first run so there's a file to edit.
     static func load() -> QuickChatConfig {
         let url = fileURL
