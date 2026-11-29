@@ -423,7 +423,7 @@ struct QuickChatView: View {
 
     private var projectChip: some View {
         Menu {
-            ForEach(store.config.projects) { project in
+            ForEach(store.projects) { project in
                 Button {
                     store.select(project: project)
                 } label: {

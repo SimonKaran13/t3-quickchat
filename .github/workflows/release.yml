@@ -1,0 +1,33 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 builds the app and publishes it as a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches VERSION
+        run: |
+          [ "v$(cat VERSION)" = "$GITHUB_REF_NAME" ] || {
+            echo "Tag $GITHUB_REF_NAME doesn't match VERSION ($(cat VERSION))." >&2
+            exit 1
+          }
+
+      - name: Build and pack
+        run: ./scripts/package.sh
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            build/T3QuickChat.zip build/T3QuickChat.zip.sha256 \
+            --title "T3 Quick Chat ${GITHUB_REF_NAME#v}" --generate-notes

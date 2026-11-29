@@ -602,8 +602,24 @@ actor T3Server {
         return (result, records.isEmpty ? nil : ["version": 1, "records": records])
     }
 
-    /// The T3 Code project a path belongs to. Also accepts a project id.
-    private func projectId(for target: String) async throws -> String {
+    /// T3 Code's projects, most recently used first, for the project picker.
+    func projects() async throws -> [QuickChatProject] {
+        try await liveProjects()
+            .filter { $0["archivedAt"] is NSNull || $0["archivedAt"] == nil }
+            .sorted { a, b in
+                // Pinned projects first, then the most recently used.
+                let pinnedA = a["pinnedAt"] is String, pinnedB = b["pinnedAt"] is String
+                if pinnedA != pinnedB { return pinnedA }
+                return (a["updatedAt"] as? String ?? "") > (b["updatedAt"] as? String ?? "")
+            }
+            .compactMap { project in
+                guard let root = project["workspaceRoot"] as? String, !root.isEmpty else { return nil }
+                let title = (project["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                return QuickChatProject(name: title ?? (root as NSString).lastPathComponent, path: root)
+            }
+    }
+
+    private func liveProjects() async throws -> [[String: Any]] {
         let origin = try serverOrigin()
         var request = URLRequest(url: origin.appendingPathComponent("api/projects"))
         request.timeoutInterval = 8
@@ -611,7 +627,12 @@ actor T3Server {
         request.setValue("2", forHTTPHeaderField: "x-t3-orchestration-protocol")
         let (data, _) = try await URLSession.shared.data(for: request)
         let projects = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["projects"] as? [[String: Any]] ?? []
-        let live = projects.filter { $0["deletedAt"] is NSNull || $0["deletedAt"] == nil }
+        return projects.filter { $0["deletedAt"] is NSNull || $0["deletedAt"] == nil }
+    }
+
+    /// The T3 Code project a path belongs to. Also accepts a project id.
+    private func projectId(for target: String) async throws -> String {
+        let live = try await liveProjects()
         if let match = live.first(where: { $0["id"] as? String == target }), let id = match["id"] as? String { return id }
 
         let path = URL(fileURLWithPath: (target as NSString).expandingTildeInPath).standardizedFileURL.path

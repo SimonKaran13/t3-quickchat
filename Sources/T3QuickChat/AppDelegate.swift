@@ -12,6 +12,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var hotKeyMenuItem: NSMenuItem!
     private var launchAtLoginItem: NSMenuItem!
+    private var shortcutMenu: NSMenu!
+    private var updateItem: NSMenuItem!
+    /// A release newer than this build, once one has been seen.
+    private var availableUpdate: String?
     private var toggleSignal: DispatchSourceSignal?
     private var debugFollowUp: AnyCancellable?
 
@@ -24,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setUpStatusItem()
         registerHotKey()
+        checkForUpdateQuietly()
 
         // `kill -USR1 <pid>` toggles the bar, for scripting it from other tools.
         signal(SIGUSR1, SIG_IGN)
@@ -93,11 +98,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let display = GlobalHotKey.display(config.hotkey)
         if hotKey == nil {
-            hotKeyMenuItem.title = "Shortcut \(display) unavailable (edit config)"
+            hotKeyMenuItem.title = "Shortcut \(display) unavailable"
             NSLog("t3-quickchat: couldn't register shortcut \(config.hotkey); another app may own it.")
         } else {
             hotKeyMenuItem.title = "Open Quick Chat  \(display)"
         }
+    }
+
+    /// Shortcuts offered in the menu. Anything else can be set in the config file.
+    private static let shortcutPresets = ["option+space", "ctrl+space", "option+cmd+space", "shift+cmd+space", "cmd+space"]
+
+    @objc private func chooseShortcut(_ sender: NSMenuItem) {
+        guard let shortcut = sender.representedObject as? String else { return }
+        config.hotkey = shortcut
+        config.save()
+        registerHotKey()
+    }
+
+    private func rebuildShortcutMenu() {
+        shortcutMenu.removeAllItems()
+        let current = GlobalHotKey.display(config.hotkey)
+        var shortcuts = Self.shortcutPresets
+        if !shortcuts.contains(where: { GlobalHotKey.display($0) == current }) { shortcuts.insert(config.hotkey, at: 0) }
+        for shortcut in shortcuts {
+            let item = NSMenuItem(title: GlobalHotKey.display(shortcut), action: #selector(chooseShortcut(_:)), keyEquivalent: "")
+            item.representedObject = shortcut
+            item.target = self
+            item.state = GlobalHotKey.display(shortcut) == current ? .on : .off
+            shortcutMenu.addItem(item)
+        }
+        shortcutMenu.addItem(.separator())
+        let note = NSMenuItem(title: "If a shortcut does nothing, another app owns it.", action: nil, keyEquivalent: "")
+        note.isEnabled = false
+        shortcutMenu.addItem(note)
+    }
+
+    // MARK: Updates
+
+    private func checkForUpdateQuietly() {
+        guard let current = Updater.currentVersion else { return }
+        Task {
+            guard let latest = await Updater.latestVersion(), Updater.isNewer(latest, than: current) else { return }
+            availableUpdate = latest
+            updateItem.title = "Update to \(latest)…"
+        }
+    }
+
+    @objc private func checkForUpdates() {
+        guard let current = Updater.currentVersion else {
+            alert("Updates need the installed app", "This copy was started with swift run. Install it with:\n\n\(Updater.installCommand)")
+            return
+        }
+        Task {
+            guard let latest = await Updater.latestVersion() else {
+                alert("Couldn't check for updates", "GitHub didn't answer. Try again later.")
+                return
+            }
+            guard Updater.isNewer(latest, than: current) else {
+                alert("T3 Quick Chat is up to date", "Version \(current) is the latest release.")
+                return
+            }
+            availableUpdate = latest
+            updateItem.title = "Update to \(latest)…"
+            let prompt = NSAlert()
+            prompt.messageText = "Version \(latest) is available"
+            prompt.informativeText = "You have \(current). Updating downloads the new release and restarts the bar."
+            prompt.addButton(withTitle: "Update")
+            prompt.addButton(withTitle: "Later")
+            NSApp.activate(ignoringOtherApps: true)
+            guard prompt.runModal() == .alertFirstButtonReturn else { return }
+            do { try Updater.install() } catch { alert("Couldn't start the update", error.localizedDescription) }
+        }
+    }
+
+    private func alert(_ title: String, _ text: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     // MARK: Menu bar
@@ -114,13 +193,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(hotKeyMenuItem)
         menu.addItem(NSMenuItem(title: "Open T3 Code", action: #selector(openT3), keyEquivalent: ""))
         menu.addItem(.separator())
+        let shortcutItem = NSMenuItem(title: "Shortcut", action: nil, keyEquivalent: "")
+        shortcutMenu = NSMenu()
+        shortcutItem.submenu = shortcutMenu
+        menu.addItem(shortcutItem)
         menu.addItem(NSMenuItem(title: "Edit Config…", action: #selector(editConfig), keyEquivalent: ","))
         menu.addItem(NSMenuItem(title: "Reload Config", action: #selector(reloadConfig), keyEquivalent: "r"))
         launchAtLoginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         menu.addItem(launchAtLoginItem)
         menu.addItem(.separator())
+        updateItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        menu.addItem(updateItem)
+        let version = NSMenuItem(title: "Version \(Updater.currentVersion ?? "dev")", action: nil, keyEquivalent: "")
+        version.isEnabled = false
+        menu.addItem(version)
+        menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit T3 Quick Chat", action: #selector(quit), keyEquivalent: "q"))
-        for item in menu.items { item.target = self }
+        for item in menu.items where item.action != nil { item.target = self }
         menu.delegate = self
         statusItem.menu = menu
     }
@@ -199,5 +288,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         launchAtLoginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        rebuildShortcutMenu()
     }
 }

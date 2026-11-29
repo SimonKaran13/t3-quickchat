@@ -43,6 +43,8 @@ final class ChatStore: ObservableObject {
     @Published private(set) var threadLink: String?
     @Published var project: QuickChatProject
     @Published private(set) var config: QuickChatConfig
+    /// T3 Code's own projects, offered after the ones the config lists.
+    @Published private(set) var serverProjects: [QuickChatProject] = []
     @Published private(set) var workingSince: Date?
 
     // Composer selections for the next new thread.
@@ -141,6 +143,7 @@ final class ChatStore: ObservableObject {
             do {
                 let fresh = try await server.catalog()
                 catalogFetchedAt = Date()
+                if let found = try? await server.projects(), found != serverProjects { serverProjects = found }
                 if fresh != catalog { catalog = fresh }
                 resolveSelection(final: true)
             } catch {
@@ -254,6 +257,13 @@ final class ChatStore: ObservableObject {
         return value(of: ultracode, for: model) == .bool(true)
     }
 
+    /// The config's projects, then every T3 Code project it doesn't already list.
+    var projects: [QuickChatProject] {
+        func folder(_ project: QuickChatProject) -> String { URL(fileURLWithPath: project.cliTarget).standardizedFileURL.path }
+        let listed = Set(config.projects.map(folder))
+        return config.projects + serverProjects.filter { !listed.contains(folder($0)) }
+    }
+
     func select(project choice: QuickChatProject) {
         project = choice
         refreshBranches()
@@ -282,7 +292,7 @@ final class ChatStore: ObservableObject {
         self.config = config
         client = T3Client(path: config.t3Path)
         server = T3Server(cliPath: config.t3Path)
-        if !config.projects.contains(project) { select(project: config.projects[0]) }
+        if !projects.contains(project) { select(project: config.projects[0]) }
         refreshCatalog(force: true)
     }
 

@@ -5,28 +5,64 @@ ChatGPT desktop app's Chat Bar. Press **⌥Space** anywhere, including over full
 apps, type a prompt, and the bar expands in place while a T3 Code agent works on it.
 Continue the thread in the full app with **⌘O**.
 
-It's a separate macOS app: it doesn't patch T3 Code. It starts and follows threads through
-the official `t3 thread` CLI (`start`, `send`, `show`), so they are ordinary T3 Code threads
-that show up in the sidebar. Models, their options and favorites come live from the T3 Code
-server.
+It's a separate macOS app: it doesn't patch T3 Code. The threads it starts are ordinary
+T3 Code threads that show up in the sidebar, and projects, models, their options, favorites,
+commands and skills all come live from the T3 Code app running on your Mac.
+
+This is an unofficial community project. It isn't made or endorsed by the T3 Code team.
 
 ## Install
 
-Requires macOS 14+, Xcode command line tools, and T3 Code (which installs `~/.t3/bin/t3`).
+```sh
+curl -fsSL https://raw.githubusercontent.com/SimonKaran13/t3-quickchat/main/install.sh | sh
+```
+
+That downloads the latest release into `~/Applications` and launches it. A menu bar icon
+appears and the bar opens once so you can see it's running. Turn on **Launch at Login** from
+the icon's menu.
+
+You need macOS 14 or later and [T3 Code](https://t3.codes), opened at least once (it
+installs the `~/.t3/bin/t3` command the bar talks to). Apple Silicon and Intel both work.
+
+If **⌥Space** does nothing, another app already owns it (Raycast and ChatGPT both use it
+by default) and macOS doesn't report the clash. Pick another from the menu bar icon →
+**Shortcut**.
+
+**Update:** menu bar icon → **Check for Updates…**, or run the install command again.
+
+**Uninstall:**
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/SimonKaran13/t3-quickchat/main/install.sh | sh -s -- --uninstall
+```
+
+The app isn't signed with an Apple developer certificate. The install script avoids the
+Gatekeeper warning because files fetched with `curl` aren't quarantined; if you download
+the zip from the releases page in a browser instead, macOS will ask you to approve it in
+System Settings → Privacy & Security.
+
+### What it can do on your Mac
+
+The bar signs in to your local T3 Code server with a one-hour session that it requests
+through the `t3` command, kept in memory and revoked when you quit. The session may read
+and start threads, save model favorites, and search the files of the selected project
+(for `@` mentions). The only other network request is the update check, which asks GitHub
+for the latest release number.
+
+### Build from source
+
+```sh
+git clone https://github.com/SimonKaran13/t3-quickchat && cd t3-quickchat
 ./scripts/build-app.sh --install   # builds, copies to ~/Applications, launches
 ```
 
-A menu bar icon appears. Turn on **Launch at Login** from its menu.
-
-For development, run `swift run`.
+Needs the Xcode command line tools. For development, run `swift run`.
 
 ## Use
 
 | Key | Action |
 | --- | --- |
-| ⌥Space | Show / hide the bar (configurable) |
+| ⌥Space | Show / hide the bar (change it under **Shortcut** in the menu bar icon's menu) |
 | Return | Send (⌥Return for a new line) |
 | ⌘N | New chat |
 | ⌘O | Open the thread in T3 Code |
@@ -38,7 +74,7 @@ The bar opens with its input under the mouse pointer and nudges itself to stay o
 including when it grows into a chat near the bottom edge.
 
 Before sending, the floating chips choose where a new thread runs: the project (above the
-bar), and for git projects the branch and **Current checkout** vs **New worktree** (below it,
+bar), which lists every project in T3 Code, and for git projects the branch and **Current checkout** vs **New worktree** (below it,
 where the branch becomes the worktree's base).
 
 ### Attachments
@@ -133,11 +169,11 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
 }
 ```
 
-- `projects[].path`: a folder inside a T3 Code project, or a project id. The first one is the default.
+- `projects`: listed first in the project picker, before T3 Code's own projects, and the first
+  one is what the bar opens with. `path` is a folder inside a T3 Code project, or a project id.
 - `provider` / `model`: optional starting model, used until you pick one in the bar. Set both or neither.
 - `hotkey`: modifiers `cmd`, `option`, `ctrl`, `shift` plus a key (`space`, letters, digits, `f1`…).
-  If the shortcut does nothing, another app already owns it and macOS doesn't report the clash.
-  Raycast takes ⌥Space by default, for example. Pick another, such as `ctrl+space`.
+  The **Shortcut** menu writes this for you; edit it here for a combination the menu doesn't offer.
 
 ## How it works
 
@@ -167,5 +203,21 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
 - `ComposerEditor.swift`: the message field, an `NSTextView` whose inline chips are text
   attachments, kept in step with the draft's reference markup.
 - `ModelPickerView.swift`: the picker.
+- `Updater.swift`: asks GitHub for the latest release and re-runs `install.sh` to update.
 - `ChatStore.swift`: starts or continues a thread, then polls `t3 thread show` every 0.8s
   until the run settles. Replies arrive a message at a time, not token by token.
+
+## Releasing
+
+Bump `VERSION`, commit, then push a matching tag:
+
+```sh
+git tag v$(cat VERSION) && git push origin main --tags
+```
+
+GitHub Actions builds the universal app and publishes `T3QuickChat.zip` with its checksum,
+which is what `install.sh` downloads. `./scripts/package.sh` makes the same files locally.
+
+## Licence
+
+[MIT](LICENSE). Provider logos and names belong to their owners.
