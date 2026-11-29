@@ -185,7 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let settled = !store.hasConversation || Date().timeIntervalSince(lastBarChange) > 15 * 60
         guard !store.presented, !store.isBusy, store.draft.isEmpty, store.attachments.isEmpty, settled else { return }
         do {
-            try Updater.install()
+            try Updater.install(version: latest)
             defaults.set(latest, forKey: Self.attemptedUpdateKey)
             defaults.set(Date().timeIntervalSince1970, forKey: Self.attemptedUpdateAtKey)
         } catch {
@@ -221,7 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             prompt.addButton(withTitle: "Later")
             NSApp.activate(ignoringOtherApps: true)
             guard prompt.runModal() == .alertFirstButtonReturn else { return }
-            do { try Updater.install() } catch { alert("Couldn't start the update", error.localizedDescription) }
+            do { try Updater.install(version: latest) } catch { alert("Couldn't start the update", error.localizedDescription) }
         }
     }
 

@@ -45,7 +45,15 @@ main() {
   elif [ -n "${T3QC_VERSION:-}" ]; then
     base="https://github.com/$REPO/releases/download/v${T3QC_VERSION#v}"
   else
-    base="https://github.com/$REPO/releases/latest/download"
+    # Ask the API which release is newest. GitHub's /releases/latest/download link can keep
+    # pointing at the previous release for a while after a new one is published.
+    tag="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
+      | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)" || tag=""
+    if [ -n "$tag" ]; then
+      base="https://github.com/$REPO/releases/download/$tag"
+    else
+      base="https://github.com/$REPO/releases/latest/download"
+    fi
   fi
 
   tmp="$(mktemp -d)"

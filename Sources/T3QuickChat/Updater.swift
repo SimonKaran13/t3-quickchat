@@ -37,9 +37,15 @@ enum Updater {
     }
 
     /// Runs the installer detached, so it survives quitting this copy of the app.
-    static func install() throws {
+    /// Naming the version makes it fetch exactly the release the check found.
+    static func install(version: String? = nil) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        if let version, version.allSatisfy({ $0.isNumber || $0 == "." }) {
+            var environment = ProcessInfo.processInfo.environment
+            environment["T3QC_VERSION"] = version
+            process.environment = environment
+        }
         process.arguments = ["-c", "nohup sh -c '\(installCommand)' >/tmp/t3-quickchat-update.log 2>&1 &"]
         try process.run()
     }
