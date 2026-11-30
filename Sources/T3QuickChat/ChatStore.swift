@@ -408,10 +408,12 @@ final class ChatStore: ObservableObject {
         Task {
             do {
                 let expectation: RunExpectation
-                if files.isEmpty, !switched, !fresh {
-                    expectation = .run(try await sendWithCLI(text))
+                if threadId == nil, selection == nil, files.isEmpty {
+                    // No model list from T3 Code, so the RPC can't name a model; the CLI uses the project's default.
+                    expectation = .run(try await startWithCLI(text))
                 } else {
-                    // The CLI can't carry attachments, a model change or a fresh session; these go through the server's RPC.
+                    // The RPC, as T3 Code's own composer does, so T3 Code shows the message as yours.
+                    // The CLI would mark it as sent by an agent.
                     expectation = .newerThan(latestRunId)
                     let referenced = ContextReference.contextIds(in: text)
                     let outgoing = files.map { $0.outgoing(inline: referenced.contains($0.contextId)) }
@@ -433,19 +435,10 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    /// Returns the run id of the turn the message starts.
-    private func sendWithCLI(_ text: String) async throws -> String? {
-        if let threadId { return try await client.send(threadId: threadId, message: text) }
-        var options = T3Client.StartOptions()
-        if let model {
-            options.provider = model.instanceId
-            options.model = model.slug
-            options.options = startOptions(for: model).map { ($0.id, $0.value.cliValue) }
-        }
-        if useWorktree, currentBranch != nil || baseBranch != nil {
-            options.worktreeBase = baseBranch ?? currentBranch
-        }
-        let launch = try await client.startThread(project: project, message: text, options: options)
+    /// Starts a thread on the project's default model. Returns the run id of its first turn.
+    private func startWithCLI(_ text: String) async throws -> String? {
+        let worktree = useWorktree ? (baseBranch ?? currentBranch) : nil
+        let launch = try await client.startThread(project: project, message: text, worktreeBase: worktree)
         threadId = launch.threadId
         threadLink = launch.link
         threadTitle = launch.title

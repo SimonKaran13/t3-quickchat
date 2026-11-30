@@ -205,18 +205,19 @@ Needs the Xcode command line tools. For development, run `swift run`.
   SwiftUI springs (`Motion` in `ChatStore.swift`) and the window never resizes.
 - `QuickChatView.swift`: the bar, chips, transcript and model picker.
 - `ProviderLogo.swift`: the provider logos.
-- `T3Client.swift`: runs the `t3` CLI with prompts on stdin and parses its JSON output.
-  Model options go along as `--option id=value`.
+- `T3Client.swift`: runs the `t3` CLI with prompts on stdin and parses its JSON output. It
+  reads threads (`t3 thread show`), and starts one only when the bar has no model list to pick from.
 - `T3Server.swift`: reads the model catalog and favorites from the server over the WebSocket
   RPC the T3 Code app itself uses (`server.getConfig`), and saves stars with
   `server.updateSettings`. It signs in with a one-hour bearer session from
   `t3 auth session issue`, scoped to `orchestration:read`, `orchestration:operate` and
-  `settings:write`, kept in memory and revoked on quit. The `t3` CLI can't attach files, so a
-  message with attachments also goes over this RPC: each file is uploaded to T3 Code's
-  attachment store (`attachments.createUploadUrl`), then `orchestration.launchThread` or a
-  `message.dispatch` command references it. So does a follow-up that changes the model. Other messages still use the CLI. That RPC is not a documented API, so a T3 Code update can break it; the
+  `settings:write`, kept in memory and revoked on quit. Messages go over this RPC too
+  (`orchestration.launchThread`, or a `message.dispatch` command for a follow-up), so T3 Code
+  shows them as sent by you; the `t3 thread` CLI marks its messages as sent by an agent.
+  Attachments are uploaded to T3 Code's attachment store (`attachments.createUploadUrl`) and
+  referenced from the message. That RPC is not a documented API, so a T3 Code update can break it; the
   bar then falls back to the model manifest and settings T3 Code keeps in `~/.t3/userdata`,
-  which list fewer models and can't save favorites, and attachments stop working.
+  which list fewer models and can't save favorites, and sending may stop working.
 - `Attachment.swift`: reads files, clipboard images and drops into attachments.
 - `ComposerCommands.swift` / `CommandMenuView.swift`: trigger detection, T3 Code's search
   ranking, and the suggestion menu. File search is `projects.searchEntries`, which adds the

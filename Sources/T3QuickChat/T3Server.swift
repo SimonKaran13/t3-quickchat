@@ -472,10 +472,11 @@ actor T3Server {
         return ((reply as? [String: Any])?["providers"] as? [[String: Any]] ?? []).compactMap(T3Provider.init(json:))
     }
 
-    // MARK: Messages with attachments
+    // MARK: Messages
 
-    /// The CLI can't attach files, so a message that carries some goes over the RPC: each file
-    /// is uploaded to T3 Code's attachment store, then the message references it. Images reach
+    /// Messages go over the RPC, as from T3 Code's own composer, so T3 Code shows them as the
+    /// user's (the `t3 thread` CLI marks its messages as sent by an agent). Each attachment is
+    /// uploaded to T3 Code's attachment store, then the message references it. Images reach
     /// the model as images; other files are handed to the agent by path, as in T3 Code.
 
     struct ModelSelection: Sendable {
@@ -499,7 +500,7 @@ actor T3Server {
         }
     }
 
-    /// Starts a thread whose first message has attachments. Returns the thread id.
+    /// Starts a thread with its first message. Returns the thread id.
     func launchThread(
         project: String,
         text: String,
@@ -535,7 +536,7 @@ actor T3Server {
         return (reply as? [String: Any])?["threadId"] as? String ?? threadId
     }
 
-    /// Sends a follow-up with attachments. `queue` holds it until the running turn ends.
+    /// Sends a follow-up. `queue` holds it until the running turn ends.
     /// `model` switches the thread to another model or other options from this message on.
     func sendMessage(
         threadId: String,
