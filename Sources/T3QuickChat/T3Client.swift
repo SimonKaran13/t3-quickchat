@@ -51,22 +51,11 @@ struct T3Client {
         executablePath = (path as NSString).expandingTildeInPath
     }
 
-    struct StartOptions {
-        var provider: String?
-        var model: String?
-        /// Model options as (id, value), e.g. ("effort", "high") or ("fastMode", "true"). Need provider and model.
-        var options: [(id: String, value: String)] = []
-        /// Base branch for a new worktree; nil runs in the project's current checkout.
-        var worktreeBase: String?
-    }
-
-    func startThread(project: QuickChatProject, message: String, options: StartOptions) async throws -> T3Launch {
+    /// Starts a thread on the project's default model. `worktreeBase` runs it in a new worktree
+    /// based on that branch; nil runs it in the project's current checkout.
+    func startThread(project: QuickChatProject, message: String, worktreeBase: String?) async throws -> T3Launch {
         var args = ["thread", "start", "--json", "--generate-title"]
-        if let provider = options.provider, let model = options.model {
-            args += ["--provider", provider, "--model", model]
-            for option in options.options { args += ["--option", "\(option.id)=\(option.value)"] }
-        }
-        if let base = options.worktreeBase { args += ["--worktree", base] }
+        if let worktreeBase { args += ["--worktree", worktreeBase] }
         args += [project.cliTarget, "-"]
         let json = try await runJSON(args, input: message)
         guard let threadId = json["threadId"] as? String else {
@@ -78,12 +67,6 @@ struct T3Client {
             runId: json["runId"] as? String,
             title: json["title"] as? String
         )
-    }
-
-    /// Returns the run id of the turn the message starts (or is queued for).
-    func send(threadId: String, message: String) async throws -> String? {
-        let json = try await runJSON(["thread", "send", "--json", threadId, "-"], input: message)
-        return json["runId"] as? String
     }
 
     func show(threadId: String, messages: Int = 50) async throws -> T3ThreadSnapshot {
