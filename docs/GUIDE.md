@@ -7,7 +7,8 @@ Everything the [README](../README.md) leaves out.
 | Key | Action |
 | --- | --- |
 | ⌥Space | Show / hide the bar (change it with `t3qc hotkey`, or under **Shortcut** in the menu bar icon's menu) |
-| Return | Send (⇧Return or ⌥Return for a new line) |
+| Return | Send, or use T3 Code's default follow-up action while a run is active |
+| ⌘Return | Use the opposite follow-up action while a run is active |
 | ⌘N | New chat |
 | ⌘O | Open the thread in T3 Code |
 | Esc / click away | Hide (the conversation is kept until ⌘N) |
@@ -20,6 +21,17 @@ including when it grows into a chat near the bottom edge.
 Before sending, the floating chips choose where a new thread runs: the project (above the
 bar), which lists every project in T3 Code, and for git projects the branch and **Current checkout** vs **New worktree** (below it,
 where the branch becomes the worktree's base).
+
+While a run is active, the send button uses your T3 Code follow-up setting. Hold **⌘** to switch
+its icon and click to use the opposite action. Queued messages appear above the composer until T3 Code
+sends them. The message bubble then shows **Sent from queue** or **Steered from queue**.
+**Send now** steers the selected queued message or starts it if the thread is idle.
+**⌘⇧Return** sends the first queued message when that key isn't sending the draft.
+Click the pencil to edit a queued message in the composer, or press **⌥↑** for the last one.
+Saving or cancelling restores your draft.
+If T3 Code is offline, each failed message has its own **Resend** action.
+Quick Chat follows T3 Code's send shortcut setting. When sending requires ⌘Return,
+⌘⇧Return uses the opposite action. Use ⇧Return or ⌥Return to insert a new line.
 
 ### Attachments
 
@@ -62,7 +74,8 @@ the `/side` and `/btw` side chat.
 
 ### Model picker
 
-The model pill opens T3 Code's model picker, rebuilt natively and fed by the running server:
+The model pill opens the picker above the composer. In an existing chat it uses the
+transcript area. Models and options come from the running T3 Code server:
 
 - **Left rail:** Favorites, then each enabled provider.
 - **List:** every model the server offers, with older ones under **Show more**. Hover a row

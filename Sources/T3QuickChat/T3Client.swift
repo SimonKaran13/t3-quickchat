@@ -1,10 +1,29 @@
 import Foundation
 
 struct T3Message: Identifiable, Equatable {
+    enum Delivery: Equatable {
+        case queueing, checking, unconfirmed, sent, queued, wasQueued, steerPending, steered, steeredFromQueue
+
+        var label: String {
+            switch self {
+            case .queueing: return "Queueing…"
+            case .checking: return "Confirming delivery…"
+            case .unconfirmed: return "Delivery unconfirmed"
+            case .sent: return "Sent"
+            case .queued: return "Queued"
+            case .wasQueued: return "Sent from queue"
+            case .steerPending: return "Steer pending"
+            case .steered: return "Steered"
+            case .steeredFromQueue: return "Steered from queue"
+            }
+        }
+    }
+
     let id: String
     let role: String // "user" | "assistant" | "system"
     let text: String
     let runId: String?
+    var delivery: Delivery? = nil
 }
 
 struct T3ThreadSnapshot {
@@ -153,7 +172,11 @@ struct T3Client {
                     let message = [errorData, outputData]
                         .map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
                         .first { !$0.isEmpty } ?? "t3 exited with status \(process.terminationStatus)"
-                    continuation.resume(throwing: T3ClientError.commandFailed(message))
+                    if message.hasPrefix("No running T3 Code server ") {
+                        continuation.resume(throwing: T3ServerError.notRunning)
+                    } else {
+                        continuation.resume(throwing: T3ClientError.commandFailed(message))
+                    }
                 }
             }
         }

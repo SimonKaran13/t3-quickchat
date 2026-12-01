@@ -16,9 +16,9 @@ enum Theme {
 
 struct QuickChatView: View {
     @ObservedObject var store: ChatStore
+    @ObservedObject var viewport: QuickChatViewport
     var onDismiss: () -> Void
-    /// Reports the height of everything drawn, so the panel can stay on screen as it grows.
-    var onContentHeight: (CGFloat) -> Void = { _ in }
+    var onLayout: (Layout) -> Void = { _ in }
 
     /// Opens the file picker for the + button.
     var onAttach: () -> Void = {}
@@ -26,6 +26,10 @@ struct QuickChatView: View {
     var onDropAccepted: () -> Void = {}
 
     @State private var transcriptHeight: CGFloat = 0
+    @State private var queueHeight: CGFloat = 0
+    @State private var queueRowsHeight: CGFloat = 0
+    @State private var headerHeight: CGFloat = 0
+    @State private var composerHeight: CGFloat = 0
     @State private var dropTargeted = false
     @State private var editorHeight = ComposerEditor.lineHeight
 
@@ -39,10 +43,33 @@ struct QuickChatView: View {
     private let maxTranscriptHeight: CGFloat = 340
     private let cardShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
+    struct Layout: Equatable {
+        var height: CGFloat = 0
+        var upperCardHeight: CGFloat = 0
+        var pickerOpen = false
+    }
+
     private var presented: Bool { store.presented }
     private var showsGitChips: Bool { !store.hasConversation && store.isGitProject }
+    private var showsQueue: Bool { !store.queuedMessages.isEmpty || store.queueActionNotice != nil }
+    private var visibleQueueHeight: CGFloat { showsQueue ? queueHeight : 0 }
+    private var transcriptViewportHeight: CGFloat {
+        let available = viewport.contentHeightLimit - reservedCardHeight
+        return min(max(transcriptHeight, 30), max(30, min(maxTranscriptHeight, available) - visibleQueueHeight))
+    }
+
+    private var reservedCardHeight: CGFloat {
+        let chips = Self.chipHeight + 2 * Self.rowSpacing + (showsGitChips ? Self.chipHeight : 0)
+        return chips + (store.hasConversation ? headerHeight : 0) + composerHeight + 1
+    }
+
+    private var pickerHeight: CGFloat {
+        min(maxTranscriptHeight, max(0, viewport.contentHeightLimit - reservedCardHeight))
+    }
 
     var body: some View {
+        let pickerOpen = store.modelPickerOpen
+        let upperCardHeight = pickerOpen ? pickerHeight + 1 : (store.hasConversation ? transcriptViewportHeight + visibleQueueHeight + 1 : 0)
         VStack(alignment: .leading, spacing: Self.rowSpacing) {
             HStack(spacing: 6) {
                 Spacer()
@@ -68,14 +95,11 @@ struct QuickChatView: View {
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 14)
-                    // The picker and the suggestion menu drop over this row, so the chips step aside.
+                    // Suggestions can occupy the same row as the chips.
                     .opacity(store.modelPickerOpen || store.commandTrigger != nil ? 0 : 1)
                     .transition(.opacity.combined(with: .offset(y: -6)))
                 }
-                if store.modelPickerOpen {
-                    ModelPicker(store: store) { closePicker() }
-                        .transition(.scale(scale: 0.97, anchor: .top).combined(with: .opacity))
-                } else if store.commandTrigger != nil {
+                if !store.modelPickerOpen, store.commandTrigger != nil {
                     CommandMenu(store: store)
                         .transition(.scale(scale: 0.97, anchor: .top).combined(with: .opacity))
                 }
@@ -85,7 +109,9 @@ struct QuickChatView: View {
             .animation(presented ? Motion.pop.delay(0.05) : Motion.out, value: presented)
         }
         .frame(width: Self.cardWidth)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onContentHeight($0) }
+        .onGeometryChange(for: Layout.self) {
+            Layout(height: $0.size.height, upperCardHeight: upperCardHeight, pickerOpen: pickerOpen)
+        } action: { onLayout($0) }
         .padding(Self.outerPadding)
         .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -109,10 +135,33 @@ struct QuickChatView: View {
         VStack(alignment: .leading, spacing: 0) {
             if store.hasConversation {
                 header.transition(.opacity)
-                transcript.transition(.opacity)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+            }
+            ZStack(alignment: .bottom) {
+                if store.hasConversation {
+                    VStack(spacing: 0) {
+                        transcript.frame(height: transcriptViewportHeight)
+                        if showsQueue {
+                            queueLane
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { queueHeight = $0 }
+                        }
+                    }
+                        .frame(height: store.modelPickerOpen ? pickerHeight : nil)
+                        .opacity(store.modelPickerOpen ? 0 : 1)
+                        .allowsHitTesting(!store.modelPickerOpen)
+                        .accessibilityHidden(store.modelPickerOpen)
+                        .transition(.opacity)
+                }
+                if store.modelPickerOpen {
+                    ModelPicker(store: store, height: pickerHeight) { closePicker() }
+                        .transition(.scale(scale: 0.97, anchor: .bottom).combined(with: .opacity))
+                }
+            }
+            if store.hasConversation || store.modelPickerOpen {
                 Rectangle().fill(Theme.hairline).frame(height: 1)
             }
             composer
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
         }
         // Empty parts of the card (its edges, the header, the gap in the bottom row) drag the bar.
         .background(WindowDragArea())
@@ -198,17 +247,25 @@ struct QuickChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    ForEach(store.messages) { message in
-                        if let change = store.modelSwitches[index(of: message)] {
+                    ForEach(store.messages.filter { ![.queueing, .queued, .steerPending].contains($0.delivery) }) { message in
+                        if let change = store.modelSwitches[message.id] {
                             ModelSwitchDivider(text: change)
                                 .transition(.opacity)
                         }
-                        MessageRow(
-                            message: message,
-                            attachments: store.sentAttachments[index(of: message)] ?? [],
-                            skills: store.knownSkillNames
-                        )
-                            .transition(.opacity.combined(with: .offset(y: 8)))
+                        VStack(alignment: .trailing, spacing: 4) {
+                            MessageRow(
+                                message: message,
+                                attachments: store.sentAttachments[message.id] ?? [],
+                                skills: store.knownSkillNames
+                            )
+                            if store.hasFailedSend(message.id) {
+                                Button("Resend") { store.resend(message.id) }
+                                    .buttonStyle(.link)
+                                    .font(.system(size: 12))
+                                    .disabled(!store.canUpdateQueue || store.editingQueuedMessageID != nil)
+                            }
+                        }
+                        .transition(.opacity.combined(with: .offset(y: 8)))
                     }
                     statusRow
                     Color.clear.frame(height: 1).id("bottom")
@@ -221,12 +278,121 @@ struct QuickChatView: View {
                 }
             }
             .scrollIndicators(.automatic)
-            .frame(height: min(max(transcriptHeight, 30), maxTranscriptHeight))
             .onChange(of: store.messages) { _, _ in
                 withAnimation(Motion.layout) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: store.phase) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: visibleQueueHeight) { _, _ in
+                if !store.modelPickerOpen { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
         }
+    }
+
+    private var queueLane: some View {
+        let queue = store.queuedMessages
+        let noticeHeight: CGFloat = store.queueActionNotice == nil ? 0 : 30
+        let rowLimit = min(116, max(24, viewport.contentHeightLimit - reservedCardHeight - 60 - noticeHeight))
+        return VStack(alignment: .trailing, spacing: 4) {
+            if !queue.isEmpty {
+                Text("\(queue.count) queued")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
+                ScrollView {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        ForEach(queue) { item in queueRow(item, first: item.id == queue.first?.id) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { queueRowsHeight = $0 }
+                }
+                .frame(height: min(max(queueRowsHeight, 36), rowLimit))
+            }
+            if let notice = store.queueActionNotice {
+                Text(notice).font(.system(size: 11.5)).foregroundStyle(.orange).lineLimit(2)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+    }
+
+    private func queueRow(_ item: T3Server.QueuedMessage, first: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let editing = store.editingQueuedMessageID == item.id
+        let localImages = store.sentAttachments[item.id] ?? []
+        let images = item.attachments.filter(\.isImage)
+        let files = item.attachments.filter { !$0.isImage }.map(\.name)
+        return VStack(alignment: .trailing, spacing: 2) {
+            VStack(alignment: .leading, spacing: 5) {
+                if !localImages.isEmpty || !images.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            if images.isEmpty {
+                                ForEach(localImages) { AttachmentChip(attachment: $0, size: 29) }
+                            } else {
+                                ForEach(Array(images.enumerated()), id: \.element.id) { index, image in
+                                    if localImages.indices.contains(index), localImages[index].name == image.name {
+                                        AttachmentChip(attachment: localImages[index], size: 29)
+                                    } else {
+                                        QueuedImagePreview(attachment: image, server: store.server)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 29)
+                }
+                if !files.isEmpty {
+                    Label(files.joined(separator: ", "), systemImage: "paperclip")
+                        .font(.system(size: 11)).foregroundStyle(Theme.secondary).lineLimit(1)
+                }
+                if !item.message.text.isEmpty {
+                    Text(ReferenceText.attributed(item.message.text, skills: store.knownSkillNames))
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                } else if localImages.isEmpty && item.attachments.isEmpty {
+                    Text("Queued message").font(.system(size: 13)).foregroundStyle(Theme.secondary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(shape.strokeBorder(editing ? Theme.accent : Theme.tertiary, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+
+            HStack(spacing: 9) {
+                if editing {
+                    Text("Editing in the composer").foregroundStyle(Theme.secondary)
+                } else {
+                    if item.message.delivery == .steerPending || item.message.delivery == .queueing {
+                        Text(item.message.delivery?.label ?? "").foregroundStyle(Theme.secondary)
+                    }
+                    if item.canSendNow {
+                        Button { store.sendQueuedNow(item) } label: { Label("Send now", systemImage: "arrow.up") }
+                            .disabled(!store.canUpdateQueue)
+                            .help(first ? "Send this queued message now (⌘⇧Return)" : "Send this queued message now")
+                    }
+                    if item.canEdit {
+                        Button { store.editQueued(item) } label: { Image(systemName: "pencil") }
+                            .disabled(!store.canUpdateQueue || store.editingQueuedMessageID != nil)
+                            .help("Edit queued message")
+                            .accessibilityLabel("Edit queued message")
+                    }
+                    if item.message.runId != nil {
+                        Button { store.removeQueued(item) } label: { Image(systemName: "xmark") }
+                            .disabled(!store.canUpdateQueue)
+                            .help("Remove from queue")
+                            .accessibilityLabel("Remove queued message")
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.text)
+            .font(.system(size: 11, weight: .medium))
+            .padding(.trailing, 5)
+            .padding(.vertical, 3)
+        }
+        .frame(maxWidth: Self.cardWidth * 0.78, alignment: .trailing)
     }
 
     @ViewBuilder
@@ -239,6 +405,8 @@ struct QuickChatView: View {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     ShimmerText(text: workingText(now: context.date))
                 }
+            case .queued:
+                Text("Waiting in queue").foregroundStyle(Theme.secondary)
             case .needsInput:
                 HStack(spacing: 6) {
                     Image(systemName: "questionmark.bubble").foregroundStyle(.orange)
@@ -275,13 +443,21 @@ struct QuickChatView: View {
 
     private var canSend: Bool { store.canSubmit }
 
-    /// Message ids follow position ("m3"), which is how sent attachments are keyed.
-    private func index(of message: T3Message) -> Int {
-        Int(message.id.dropFirst()) ?? -1
-    }
-
     private var composer: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if store.editingQueuedMessageID != nil {
+                HStack {
+                    Label("Editing queued message", systemImage: "pencil")
+                    Spacer()
+                    Button("Cancel", action: store.cancelQueueEdit)
+                        .buttonStyle(.link)
+                        .disabled(store.isUpdatingQueue)
+                }
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.secondary)
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+            }
             // Images show as thumbnails; files sit in the text as chips.
             let images = store.attachments.filter(\.isImage)
             if !images.isEmpty {
@@ -349,21 +525,18 @@ struct QuickChatView: View {
             .padding(.top, images.isEmpty && store.attachmentNotice == nil && !store.freshSessionArmed ? 15 : 10)
 
             HStack(spacing: 6) {
-                IconButton(systemImage: "plus", size: 14, help: "Attach files (or paste, or drop them here)", action: onAttach)
-                Spacer()
-                modelPill
-                Button(action: store.submit) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(canSend ? Color.black : Theme.tertiary)
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(canSend ? Color.white : Color.white.opacity(0.08)))
+                if store.editingQueuedMessageID == nil {
+                    IconButton(systemImage: "plus", size: 14, help: "Attach files (or paste, or drop them here)", action: onAttach)
                 }
-                .buttonStyle(PressScale())
-                .disabled(!canSend)
-                .help("Send (Return)")
-                .frame(width: 28, height: 28)
-                .animation(Motion.quick, value: canSend)
+                Spacer()
+                if store.editingQueuedMessageID != nil {
+                    Button(store.isUpdatingQueue ? "Saving…" : "Save edit", action: store.submit)
+                        .disabled(!canSend)
+                        .help("Save edit (\(shortcutLabel(for: store.composerPreferences.sendModifiers(for: store.draft))))")
+                } else {
+                    modelPill
+                    sendButton
+                }
             }
             .padding(.horizontal, 10)
             .padding(.top, 9)
@@ -371,9 +544,53 @@ struct QuickChatView: View {
         }
     }
 
+    private var sendButton: some View {
+        let preferences = store.composerPreferences
+        let primary = store.dispatchMode()
+        let alternate = store.dispatchMode(alternate: true)
+        let mode = viewport.commandKeyDown ? alternate : primary
+        let icon: String
+        switch mode {
+        case .send: icon = "arrow.up"
+        case .queue: icon = "text.badge.plus"
+        case .steer: icon = "arrow.turn.up.right"
+        }
+        let shortcut = shortcutLabel(for: preferences.alternateModifiers(for: store.draft))
+        let help = primary == alternate
+            ? "\(primary.label) (\(shortcutLabel(for: preferences.sendModifiers(for: store.draft))))"
+            : "Click to \(primary.label.lowercased()), ⌘-click or \(shortcut) to \(alternate.label.lowercased())"
+
+        return Button {
+            // A click uses its own modifiers, even if the icon hasn't redrawn yet.
+            let event = NSApp.currentEvent
+            let command = event?.type == .leftMouseUp ? event?.modifierFlags.contains(.command) == true : viewport.commandKeyDown
+            store.submit(mode: store.dispatchMode(alternate: command))
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundStyle(canSend ? Color.black : Theme.tertiary)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(canSend ? Color.white : Color.white.opacity(0.08)))
+        }
+        .buttonStyle(PressScale())
+        .disabled(!canSend)
+        .help(help)
+        .accessibilityLabel("\(mode.label) message")
+        .frame(width: 28, height: 28)
+        .animation(Motion.quick, value: canSend)
+    }
+
+    private func shortcutLabel(for modifiers: NSEvent.ModifierFlags) -> String {
+        (modifiers.contains(.command) ? "⌘" : "") + (modifiers.contains(.shift) ? "⇧" : "") + "Return"
+    }
+
     private var modelPill: some View {
         Button {
-            withAnimation(store.modelPickerOpen ? Motion.out : Motion.pop) { store.modelPickerOpen.toggle() }
+            if store.modelPickerOpen {
+                closePicker()
+            } else {
+                withAnimation(Motion.pop) { store.modelPickerOpen = true }
+            }
         } label: {
             HStack(spacing: 6) {
                 if let model = store.model {
@@ -629,6 +846,14 @@ private struct MessageRow: View {
     var attachments: [ComposerAttachment] = []
     var skills: Set<String> = []
 
+    private var queueBadge: String? {
+        switch message.delivery {
+        case .wasQueued: return "clock"
+        case .steeredFromQueue: return "arrow.turn.up.right"
+        default: return nil
+        }
+    }
+
     var body: some View {
         if message.role == "user" {
             VStack(alignment: .trailing, spacing: 6) {
@@ -637,14 +862,34 @@ private struct MessageRow: View {
                         ForEach(attachments) { AttachmentChip(attachment: $0, size: 52) }
                     }
                 }
-                if !message.text.isEmpty {
-                    Text(ReferenceText.attributed(message.text, skills: skills))
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(Theme.text)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.white.opacity(0.075)))
+                if !message.text.isEmpty || queueBadge != nil {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let icon = queueBadge, let delivery = message.delivery {
+                            Label(delivery.label, systemImage: icon)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Theme.accent)
+                        }
+                        if !message.text.isEmpty {
+                            Text(ReferenceText.attributed(message.text, skills: skills))
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(Theme.text)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.white.opacity(0.075)))
+                }
+                if queueBadge == nil, let delivery = message.delivery {
+                    Group {
+                        if delivery == .steered {
+                            Label(delivery.label, systemImage: "arrow.turn.up.right")
+                        } else {
+                            Text(delivery.label)
+                        }
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -672,6 +917,31 @@ private struct ModelSwitchDivider: View {
             Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1)
         }
         .padding(.vertical, 2)
+    }
+}
+
+private struct QueuedImagePreview: View {
+    let attachment: T3Server.QueuedMessage.Attachment
+    let server: T3Server
+    @State private var url: URL?
+
+    var body: some View {
+        AsyncImage(url: url) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFill()
+            } else {
+                Image(systemName: "photo").foregroundStyle(Theme.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.chip)
+            }
+        }
+        .frame(width: 29, height: 29)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .help(attachment.name)
+        .accessibilityLabel(attachment.name)
+        .task(id: attachment.id) {
+            url = try? await server.queueImageURL(attachment)
+        }
     }
 }
 

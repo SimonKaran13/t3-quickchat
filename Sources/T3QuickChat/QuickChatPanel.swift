@@ -10,6 +10,7 @@ import SwiftUI
 final class QuickChatPanel: NSPanel {
     var onCancel: (() -> Void)?
     var onResignKey: (() -> Void)?
+    var onCommandKeyChanged: ((Bool) -> Void)?
 
     init() {
         super.init(
@@ -44,33 +45,59 @@ final class QuickChatPanel: NSPanel {
         onCancel?()
     }
 
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .flagsChanged {
+            onCommandKeyChanged?(event.modifierFlags.contains(.command))
+        }
+        super.sendEvent(event)
+    }
+
+    override func becomeKey() {
+        super.becomeKey()
+        onCommandKeyChanged?(NSEvent.modifierFlags.contains(.command))
+    }
+
     override func resignKey() {
         super.resignKey()
+        onCommandKeyChanged?(false)
         onResignKey?()
     }
 }
 
 @MainActor
+final class QuickChatViewport: ObservableObject {
+    @Published var contentHeightLimit = QuickChatController.canvasHeight - 2 * QuickChatView.outerPadding
+    @Published var commandKeyDown = false
+}
+
+@MainActor
 final class QuickChatController {
     static let canvasHeight: CGFloat = 660
+    private static let screenMargin: CGFloat = 8
 
     let store: ChatStore
     private let panel = QuickChatPanel()
+    private let viewport = QuickChatViewport()
     private var hosting: NSHostingView<AnyView>!
     /// Invalidates a pending order-out when the bar is shown again mid-animation.
     private var generation = 0
-    private var contentHeight: CGFloat = 0
+    private var layout = QuickChatView.Layout()
     private var refitWork: DispatchWorkItem?
 
     init(store: ChatStore) {
         self.store = store
         let root = QuickChatView(
             store: store,
+            viewport: viewport,
             onDismiss: { [weak self] in self?.hide() },
-            onContentHeight: { [weak self] height in
+            onLayout: { [weak self] layout in
                 guard let self else { return }
-                self.contentHeight = height
-                if self.panel.isVisible, self.store.presented { self.keepOnScreen(animated: true) }
+                let pickerInLayout = layout.pickerOpen || self.layout.pickerOpen
+                let topOffset = pickerInLayout ? layout.upperCardHeight - self.layout.upperCardHeight : 0
+                self.layout = layout
+                if self.panel.isVisible, self.store.presented {
+                    self.keepOnScreen(animated: topOffset == 0, topOffset: topOffset)
+                }
             },
             onAttach: { [weak self] in self?.chooseFiles() },
             onDropAccepted: { [weak self] in self?.takeFocus() }
@@ -83,11 +110,14 @@ final class QuickChatController {
             if self.store.modelPickerOpen {
                 withAnimation(Motion.out) { self.store.modelPickerOpen = false }
                 self.store.focusRequests.send()
+            } else if self.store.editingQueuedMessageID != nil {
+                self.store.cancelQueueEdit()
             } else {
                 self.hide()
             }
         }
         panel.onResignKey = { [weak self] in self?.lostFocus() }
+        panel.onCommandKeyChanged = { [weak viewport] held in viewport?.commandKeyDown = held }
 
         // After a drag ends, re-fit the panel to wherever it was dropped.
         NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { [weak self] _ in
@@ -215,6 +245,7 @@ final class QuickChatController {
     private func positionAtPointer() {
         let pointer = Self.debugPointer ?? NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main
+        updateViewport(for: screen)
         let frame = fittedFrame(
             x: pointer.x - QuickChatView.width / 2,
             top: pointer.y + 22 + QuickChatView.cardTopInset,
@@ -225,11 +256,13 @@ final class QuickChatController {
 
     /// Re-fits the panel to the screen its card is on. Runs when the content grows (into a
     /// chat, or the model picker opening near the bottom edge) and after the bar is dragged.
-    private func keepOnScreen(animated: Bool) {
+    private func keepOnScreen(animated: Bool, topOffset: CGFloat = 0) {
         let current = panel.frame
         let cardPoint = NSPoint(x: current.midX, y: current.maxY - QuickChatView.cardTopInset - 20)
         let screen = NSScreen.screens.first { NSMouseInRect(cardPoint, $0.frame, false) } ?? panel.screen ?? NSScreen.main
-        let frame = fittedFrame(x: current.minX, top: current.maxY, on: screen)
+        updateViewport(for: screen)
+        // When a picker needs extra space, make room above the composer.
+        let frame = fittedFrame(x: current.minX, top: current.maxY + topOffset, on: screen)
         guard !NSEqualRects(frame.integral, current.integral) else { return }
 
         // Only a move is animated. A bare resize just uncovers more transparent canvas.
@@ -245,6 +278,13 @@ final class QuickChatController {
         }
     }
 
+    private func updateViewport(for screen: NSScreen?) {
+        let canvasLimit = Self.canvasHeight - 2 * QuickChatView.outerPadding
+        let screenLimit = screen.map { $0.visibleFrame.height - 2 * Self.screenMargin } ?? canvasLimit
+        let limit = min(canvasLimit, screenLimit)
+        if viewport.contentHeightLimit != limit { viewport.contentHeightLimit = limit }
+    }
+
     /// The panel frame for a wanted left edge and top edge: nudged so everything drawn stays
     /// visible, and cut off at the screen's bottom so the transparent canvas never spills
     /// onto a neighbouring display (macOS draws a window on one display only).
@@ -253,13 +293,13 @@ final class QuickChatController {
         guard let screen else { return NSRect(x: x, y: top - Self.canvasHeight, width: width, height: Self.canvasHeight) }
         let visible = screen.visibleFrame
         let pad = QuickChatView.outerPadding
-        let margin: CGFloat = 8
+        let margin = Self.screenMargin
 
         let minX = visible.minX + margin - pad
         let maxX = visible.maxX - margin - pad - QuickChatView.cardWidth
         let fittedX = min(max(x, minX), max(minX, maxX))
 
-        let height = max(contentHeight, 150)
+        let height = max(layout.height, 150)
         let lowestTop = visible.minY + margin + height + pad
         let highestTop = min(visible.maxY - margin + pad, screen.frame.maxY)
         let fittedTop = min(max(top, lowestTop), highestTop) // the top wins if it can't all fit
