@@ -126,7 +126,8 @@ final class ChipAttachment: NSTextAttachment {
 /// The composer's text view: Return sends, files and images dropped on it land where they're
 /// dropped, and pasted text arrives unstyled.
 final class ComposerTextView: NSTextView {
-    var onSubmit: () -> Void = {}
+    var onReturn: (NSEvent.ModifierFlags, Bool) -> Bool = { _, _ in false }
+    var onEditLastQueued: () -> Bool = { false }
     var onCancel: () -> Void = {}
     var onFocus: () -> Void = {}
     var onDropFiles: ([URL]) -> Void = { _ in }
@@ -140,6 +141,20 @@ final class ComposerTextView: NSTextView {
     }
 
     override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if event.keyCode == 126, modifiers == .option, !hasMarkedText(), !event.isARepeat, onEditLastQueued() { return }
+        // Handle Return and keypad Enter before the text system interprets their modifiers.
+        if (event.keyCode == 36 || event.keyCode == 76), !hasMarkedText() {
+            if onReturn(modifiers, event.isARepeat) { return }
+            if modifiers == .shift || modifiers == .option {
+                insertNewlineIgnoringFieldEditor(nil)
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
 
     // MARK: Drops
 
@@ -274,7 +289,27 @@ struct ComposerEditor: NSViewRepresentable {
         func attach(to textView: ComposerTextView) {
             self.textView = textView
             let store = parent.store
-            textView.onSubmit = { store.submit() }
+            textView.onReturn = { [weak self] modifiers, repeated in
+                guard let store = self?.parent.store else { return false }
+                let preferences = store.composerPreferences
+                if store.editingQueuedMessageID != nil {
+                    guard modifiers == preferences.sendModifiers(for: store.draft) else { return false }
+                    if !repeated { store.submit() }
+                    return true
+                }
+                if modifiers.isEmpty, let item = store.highlightedCommand {
+                    if !repeated { store.selectCommand(item) }
+                    return true
+                }
+                let alternate = store.showsFollowUpActions && modifiers == preferences.alternateModifiers(for: store.draft)
+                if modifiers == [.command, .shift], (!alternate || !store.canSubmit) {
+                    if repeated || store.sendFirstQueued() { return true }
+                }
+                guard alternate || modifiers == preferences.sendModifiers(for: store.draft) else { return false }
+                if !repeated { store.submit(mode: store.dispatchMode(alternate: alternate)) }
+                return true
+            }
+            textView.onEditLastQueued = { [weak self] in self?.parent.store.editLastQueued() ?? false }
             textView.onFocus = { [weak self] in self?.parent.onFocus() }
             textView.onDragTargeted = { [weak self] targeted in self?.parent.onDragTargeted(targeted) }
             textView.onDropFiles = { [weak self] urls in
@@ -307,9 +342,16 @@ struct ComposerEditor: NSViewRepresentable {
                 let replacement: NSAttributedString
                 switch token {
                 case let .attachment(match):
-                    // An attachment that's gone leaves its name as plain text.
-                    replacement = byContext[match.contextId].map(chip(for:))
-                        ?? NSAttributedString(string: match.label, attributes: Self.baseAttributes)
+                    if let attachment = byContext[match.contextId] {
+                        replacement = chip(for: attachment)
+                    } else if parent.store.editingQueuedMessageID != nil {
+                        let markup = (draft as NSString).substring(with: range)
+                        replacement = chip(ChipAttachment(markup: markup, title: match.label,
+                                                          symbol: match.kind == "image" ? "photo" : "doc.text"))
+                    } else {
+                        // An attachment that's gone leaves its name as plain text.
+                        replacement = NSAttributedString(string: match.label, attributes: Self.baseAttributes)
+                    }
                 case let .file(path):
                     replacement = chip(ChipAttachment(mention: path, isDirectory: path.hasSuffix("/")))
                 case let .skill(name):
@@ -468,7 +510,7 @@ struct ComposerEditor: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            // While the suggestion menu is up, the arrows, Return, Tab and Escape drive it.
+            // Return is handled in keyDown; the arrows, Tab and Escape also drive the menu.
             if parent.store.commandTrigger != nil {
                 switch selector {
                 case #selector(NSResponder.moveUp(_:)):
@@ -477,7 +519,7 @@ struct ComposerEditor: NSViewRepresentable {
                 case #selector(NSResponder.moveDown(_:)):
                     parent.store.moveCommandHighlight(1)
                     return true
-                case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)):
+                case #selector(NSResponder.insertTab(_:)):
                     if let item = parent.store.highlightedCommand {
                         parent.store.selectCommand(item)
                         return true
@@ -490,14 +532,6 @@ struct ComposerEditor: NSViewRepresentable {
                 }
             }
             switch selector {
-            case #selector(NSResponder.insertNewline(_:)):
-                // Shift-Return makes a new line; Option-Return already arrives as its own command.
-                if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
-                    textView.insertNewlineIgnoringFieldEditor(nil)
-                } else {
-                    parent.store.submit()
-                }
-                return true
             case #selector(NSResponder.cancelOperation(_:)):
                 textView.window?.cancelOperation(nil)
                 return true

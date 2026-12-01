@@ -26,12 +26,42 @@ enum T3App {
     }
 }
 
+struct T3ComposerPreferences: Equatable {
+    enum SendShortcut: String {
+        case enter
+        case command = "mod-enter"
+        case commandForMultiline = "mod-enter-multiline"
+    }
+
+    let followUp: T3Server.DispatchMode
+    let sendShortcut: SendShortcut
+
+    static func load() -> Self {
+        let url = T3Server.dataDirectory.appendingPathComponent("userdata/client-settings.json")
+        let settings = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        return Self(
+            followUp: settings?["followUpBehavior"] as? String == "queue" ? .queue : .steer,
+            sendShortcut: SendShortcut(rawValue: settings?["sendShortcut"] as? String ?? "") ?? .enter
+        )
+    }
+
+    func sendModifiers(for draft: String) -> NSEvent.ModifierFlags {
+        let multiline = draft.contains(where: \.isNewline)
+        return sendShortcut == .command || (sendShortcut == .commandForMultiline && multiline) ? .command : []
+    }
+
+    func alternateModifiers(for draft: String) -> NSEvent.ModifierFlags {
+        sendModifiers(for: draft).isEmpty ? .command : [.command, .shift]
+    }
+}
+
 @MainActor
 final class ChatStore: ObservableObject {
     enum Phase: Equatable {
         case idle
         case sending
         case working
+        case queued
         case needsInput
         case failed(String)
     }
@@ -55,12 +85,28 @@ final class ChatStore: ObservableObject {
     /// A problem to show in the model picker, e.g. a favorite that didn't save.
     @Published var pickerNotice: String?
 
-    // Files and images waiting in the composer, and the ones already sent, by message index.
+    // Files and images waiting in the composer, and the ones already sent, by message ID.
     @Published private(set) var attachments: [ComposerAttachment] = []
-    @Published private(set) var sentAttachments: [Int: [ComposerAttachment]] = [:]
-    /// Model changes inside the thread, by the index of the message that made them:
+    @Published private(set) var sentAttachments: [String: [ComposerAttachment]] = [:]
+    /// Model changes inside the thread, by the ID of the message that made them:
     /// "Opus 5.5 High → Fable 5.2 Medium".
-    @Published private(set) var modelSwitches: [Int: String] = [:]
+    @Published private(set) var modelSwitches: [String: String] = [:]
+    @Published private(set) var composerPreferences = T3ComposerPreferences.load()
+    @Published private(set) var canSteer = true
+    @Published private var serverQueue: [T3Server.QueuedMessage] = []
+    @Published private(set) var queueActionNotice: String?
+    @Published private(set) var isUpdatingQueue = false
+    @Published private var queueEdit: QueueEdit?
+    private var activeRunID: String?
+    private var queueTask: Task<Void, Never>?
+
+    private struct QueueEdit {
+        let item: T3Server.QueuedMessage
+        let originalDraft: String
+        let originalAttachments: [ComposerAttachment]
+        let originalAttachmentNotice: String?
+        let originalFreshSession: Bool
+    }
     /// Why something couldn't be attached.
     @Published var attachmentNotice: String?
     /// Set by the composer: puts inline chips for these attachments at its cursor.
@@ -106,7 +152,12 @@ final class ChatStore: ObservableObject {
     private var sentSelection: String?
     private var sentSelectionLabel: String?
     private var latestRunId: String?
-    private var pendingUserText: String?
+    private var pendingMessages: [T3Message] = []
+    private var cliMessageIDs: [String: String] = [:]
+    /// Keep confirmed queue history when a later projection no longer includes those rows.
+    private var queueHistory: [String: T3Message.Delivery] = [:]
+    private var failedSend: Submission?
+    private var sendTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
 
     init(config: QuickChatConfig) {
@@ -135,6 +186,8 @@ final class ChatStore: ObservableObject {
 
     /// Fetches models, their options and favorites from the running T3 Code server.
     func refreshCatalog(force: Bool = false) {
+        let preferences = T3ComposerPreferences.load()
+        if preferences != composerPreferences { composerPreferences = preferences }
         guard !catalogLoading, force || Date().timeIntervalSince(catalogFetchedAt) > 15 else { return }
         catalogLoading = true
         let server = server
@@ -286,7 +339,7 @@ final class ChatStore: ObservableObject {
 
     var hasConversation: Bool { threadId != nil || !messages.isEmpty || phase != .idle }
 
-    var isBusy: Bool { phase == .sending || phase == .working }
+    var isBusy: Bool { phase == .sending || phase == .working || phase == .queued }
 
     func apply(config: QuickChatConfig) {
         self.config = config
@@ -318,6 +371,10 @@ final class ChatStore: ObservableObject {
     }
 
     private func attach(_ results: [Result<ComposerAttachment, Error>]) {
+        if queueEdit != nil {
+            attachmentNotice = "Finish editing to attach files to your draft."
+            return
+        }
         var added: [ComposerAttachment] = []
         var problem: String?
         for result in results {
@@ -374,114 +431,269 @@ final class ChatStore: ObservableObject {
 
     // MARK: - Sending
 
+    private struct Submission {
+        let id = UUID().uuidString.lowercased()
+        let text: String
+        let files: [ComposerAttachment]
+        let project: QuickChatProject
+        let worktreeBase: String?
+        let runtimeMode: String
+        let selection: T3Server.ModelSelection?
+        let selectionLabel: String?
+        let switched: Bool
+        let fresh: Bool
+        let mode: T3Server.DispatchMode
+    }
+
     var canSubmit: Bool {
-        phase != .sending && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+        phase != .sending && !isUpdatingQueue && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+    }
+
+    var queuedMessages: [T3Server.QueuedMessage] {
+        let confirmed = Set(serverQueue.map(\.id))
+        return serverQueue + messages.filter { $0.delivery == .queueing && !confirmed.contains($0.id) }.map {
+            T3Server.QueuedMessage(message: $0, attachments: [], canSendNow: false, canEdit: false)
+        }
+    }
+
+    var canUpdateQueue: Bool { !isUpdatingQueue && phase != .sending }
+    var editingQueuedMessageID: String? { queueEdit?.item.id }
+
+    @discardableResult
+    func editQueued(_ item: T3Server.QueuedMessage) -> Bool {
+        guard canUpdateQueue, queueEdit == nil, item.canEdit,
+              let current = serverQueue.first(where: { $0.id == item.id }) else { return false }
+        queueEdit = QueueEdit(item: current, originalDraft: draft, originalAttachments: attachments,
+                              originalAttachmentNotice: attachmentNotice, originalFreshSession: freshSessionArmed)
+        draft = current.message.text
+        attachments = []
+        attachmentNotice = nil
+        freshSessionArmed = false
+        queueActionNotice = nil
+        setTrigger(nil)
+        modelPickerOpen = false
+        focusRequests.send()
+        return true
+    }
+
+    func editLastQueued() -> Bool {
+        guard let last = serverQueue.last else { return false }
+        return editQueued(last)
+    }
+
+    func cancelQueueEdit() {
+        guard !isUpdatingQueue else { return }
+        restoreDraftAfterQueueEdit()
+    }
+
+    private func restoreDraftAfterQueueEdit() {
+        guard let edit = queueEdit else { return }
+        queueEdit = nil
+        draft = edit.originalDraft
+        attachments = edit.originalAttachments
+        attachmentNotice = edit.originalAttachmentNotice
+        freshSessionArmed = edit.originalFreshSession
+        queueActionNotice = nil
+        setTrigger(nil)
+        focusRequests.send()
+    }
+
+    func sendFirstQueued() -> Bool {
+        guard let item = serverQueue.first, item.canSendNow, canUpdateQueue, queueEdit == nil else { return false }
+        updateQueue(item, action: .sendNow(targetRunID: activeRunID))
+        return true
+    }
+
+    func sendQueuedNow(_ item: T3Server.QueuedMessage) {
+        guard item.canSendNow, editingQueuedMessageID != item.id else { return }
+        updateQueue(item, action: .sendNow(targetRunID: activeRunID))
+    }
+
+    func removeQueued(_ item: T3Server.QueuedMessage) {
+        guard editingQueuedMessageID != item.id else { return }
+        updateQueue(item, action: .remove)
+    }
+
+    private func updateQueue(_ item: T3Server.QueuedMessage, action: T3Server.QueueAction) {
+        guard canUpdateQueue, let threadId, let runId = item.message.runId else { return }
+        guard serverQueue.contains(where: { $0.id == item.id }) else {
+            queueActionNotice = "This message has already left the queue."
+            return
+        }
+        queueActionNotice = nil
+        isUpdatingQueue = true
+        queueTask = Task {
+            do {
+                try await server.updateQueuedRun(threadId: threadId, runId: runId, action: action)
+                guard !Task.isCancelled else { return }
+                if let timeline = try? await server.threadTimeline(threadId: threadId), !Task.isCancelled {
+                    serverQueue = timeline.queue
+                    activeRunID = timeline.activeRunID
+                }
+                guard !Task.isCancelled else { return }
+                if case .edit = action { restoreDraftAfterQueueEdit() }
+                startPolling(expecting: .thread)
+            } catch {
+                guard !Task.isCancelled else { return }
+                queueActionNotice = error.localizedDescription
+            }
+            isUpdatingQueue = false
+            queueTask = nil
+        }
+    }
+
+    var canResend: Bool { failedSend != nil }
+
+    var showsFollowUpActions: Bool { threadId != nil && (phase == .working || phase == .needsInput) }
+
+    var canSteerDraft: Bool { canSteer && !freshSessionArmed }
+
+    func dispatchMode(alternate: Bool = false) -> T3Server.DispatchMode {
+        guard showsFollowUpActions else { return .send }
+        guard canSteerDraft else { return .queue }
+        return (composerPreferences.followUp == .queue) != alternate ? .queue : .steer
+    }
+
+    func resend() {
+        guard let failedSend, canUpdateQueue, queueEdit == nil else { return }
+        send(failedSend)
     }
 
     func submit() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        submit(mode: dispatchMode())
+    }
+
+    func submit(mode: T3Server.DispatchMode) {
         guard canSubmit else { return }
-        let files = attachments
-        let wasBusy = phase == .working
+        if let edit = queueEdit {
+            updateQueue(edit.item, action: .edit(draft.trimmingCharacters(in: .whitespacesAndNewlines)))
+            return
+        }
         if threadDriver == nil { threadDriver = model?.driver }
         let selection = model.map { T3Server.ModelSelection(instanceId: $0.instanceId, model: $0.slug, options: startOptions(for: $0)) }
         // A follow-up after the model or its options changed switches the thread over.
-        let switched = threadId != nil && selection != nil && selection?.signature != sentSelection
-        let label = selectionLabel
-        let fresh = freshSessionArmed && threadId != nil
+        let submission = Submission(
+            text: draft.trimmingCharacters(in: .whitespacesAndNewlines),
+            files: attachments,
+            project: project,
+            worktreeBase: useWorktree ? (baseBranch ?? currentBranch) : nil,
+            runtimeMode: catalog.defaultRuntimeMode,
+            selection: selection,
+            selectionLabel: selectionLabel,
+            switched: threadId != nil && selection != nil && selection?.signature != sentSelection,
+            fresh: freshSessionArmed && threadId != nil,
+            mode: mode
+        )
         freshSessionArmed = false
         setTrigger(nil)
         draft = ""
-        pendingUserText = text
         withAnimation(Motion.layout) {
             attachments = []
             attachmentNotice = nil
-            let images = files.filter(\.isImage)
-            if !images.isEmpty { sentAttachments[messages.count] = images }
-            if switched, let before = sentSelectionLabel, let label, before != label {
-                modelSwitches[messages.count] = "\(before) → \(label)"
+            let images = submission.files.filter(\.isImage)
+            if !images.isEmpty { sentAttachments[submission.id] = images }
+            if submission.switched, let before = sentSelectionLabel, let label = submission.selectionLabel, before != label {
+                modelSwitches[submission.id] = "\(before) → \(label)"
             }
-            messages.append(T3Message(id: "m\(messages.count)", role: "user", text: text, runId: nil))
+            messages.append(T3Message(id: submission.id, role: "user", text: submission.text, runId: nil))
+        }
+        send(submission)
+    }
+
+    private func send(_ submission: Submission) {
+        failedSend = nil
+        withAnimation(Motion.layout) {
+            if let index = messages.firstIndex(where: { $0.id == submission.id }), submission.mode != .send {
+                messages[index].delivery = submission.mode == .queue ? .queueing : .checking
+            }
             phase = .sending
         }
 
-        Task {
+        sendTask = Task {
+            defer { if !Task.isCancelled { sendTask = nil } }
+            guard !Task.isCancelled else { return }
             do {
+                let referenced = ContextReference.contextIds(in: submission.text)
+                let outgoing = submission.files.map { $0.outgoing(inline: referenced.contains($0.contextId)) }
                 let expectation: RunExpectation
-                if threadId == nil, selection == nil, files.isEmpty {
+                if let threadId {
+                    expectation = .message(submission.id, previousRun: latestRunId)
+                    try await server.sendMessage(
+                        threadId: threadId, messageId: submission.id, text: submission.text, attachments: outgoing,
+                        model: submission.switched ? submission.selection : nil,
+                        freshContext: submission.fresh, mode: submission.mode
+                    )
+                } else if let selection = submission.selection {
+                    // Use the composer's RPC so T3 Code shows the message as yours.
+                    let newThreadId = try await server.launchThread(
+                        project: submission.project.cliTarget, messageId: submission.id, text: submission.text, attachments: outgoing,
+                        model: selection, runtimeMode: submission.runtimeMode, worktreeBase: submission.worktreeBase
+                    )
+                    guard !Task.isCancelled else { return }
+                    threadId = newThreadId
+                    expectation = .message(submission.id, previousRun: nil)
+                } else if outgoing.isEmpty {
                     // No model list from T3 Code, so the RPC can't name a model; the CLI uses the project's default.
-                    expectation = .run(try await startWithCLI(text))
+                    let launch = try await client.startThread(
+                        project: submission.project, message: submission.text, worktreeBase: submission.worktreeBase
+                    )
+                    guard !Task.isCancelled else { return }
+                    threadId = launch.threadId
+                    threadLink = launch.link
+                    threadTitle = launch.title
+                    expectation = .run(launch.runId)
                 } else {
-                    // The RPC, as T3 Code's own composer does, so T3 Code shows the message as yours.
-                    // The CLI would mark it as sent by an agent.
-                    expectation = .newerThan(latestRunId)
-                    let referenced = ContextReference.contextIds(in: text)
-                    let outgoing = files.map { $0.outgoing(inline: referenced.contains($0.contextId)) }
-                    try await sendOverRPC(text, files: outgoing, selection: selection, switched: switched, fresh: fresh, queue: wasBusy)
+                    throw T3ServerError.rpc("Choose a model before sending attachments.")
                 }
-                sentSelection = selection?.signature
-                sentSelectionLabel = label
+                guard !Task.isCancelled else { return }
+                if let message = messages.first(where: { $0.id == submission.id }) { pendingMessages.append(message) }
+                sentSelection = submission.selection?.signature
+                sentSelectionLabel = submission.selectionLabel
                 phase = .working
                 workingSince = Date()
                 startPolling(expecting: expectation)
             } catch {
-                phase = .failed(error.localizedDescription)
-                // Hand the message back so the attachments aren't lost with the failed send.
-                if !files.isEmpty, attachments.isEmpty, draft.isEmpty {
-                    attachments = files
-                    draft = text
+                guard !Task.isCancelled else { return }
+                if let index = messages.firstIndex(where: { $0.id == submission.id }) { messages[index].delivery = nil }
+                // A lost response after dispatch could mean the message was delivered.
+                if case T3ServerError.notRunning = error {
+                    pollTask?.cancel()
+                    pollTask = nil
+                    failedSend = submission
                 }
+                // Hand the message back so the attachments aren't lost with the failed send.
+                if failedSend == nil, !submission.files.isEmpty, attachments.isEmpty, draft.isEmpty {
+                    attachments = submission.files
+                    draft = submission.text
+                }
+                phase = .failed(error.localizedDescription)
             }
         }
     }
 
-    /// Starts a thread on the project's default model. Returns the run id of its first turn.
-    private func startWithCLI(_ text: String) async throws -> String? {
-        let worktree = useWorktree ? (baseBranch ?? currentBranch) : nil
-        let launch = try await client.startThread(project: project, message: text, worktreeBase: worktree)
-        threadId = launch.threadId
-        threadLink = launch.link
-        threadTitle = launch.title
-        return launch.runId
-    }
-
-    private func sendOverRPC(
-        _ text: String,
-        files: [OutgoingAttachment],
-        selection: T3Server.ModelSelection?,
-        switched: Bool,
-        fresh: Bool,
-        queue: Bool
-    ) async throws {
-        if let threadId {
-            try await server.sendMessage(
-                threadId: threadId, text: text, attachments: files,
-                model: switched ? selection : nil, freshContext: fresh, queue: queue && !fresh
-            )
-            return
-        }
-        guard let selection else { throw T3ServerError.rpc("Choose a model before sending attachments.") }
-        let worktree = useWorktree ? (baseBranch ?? currentBranch) : nil
-        threadId = try await server.launchThread(
-            project: project.cliTarget,
-            text: text,
-            attachments: files,
-            model: selection,
-            runtimeMode: catalog.defaultRuntimeMode,
-            worktreeBase: worktree
-        )
-    }
-
     func newChat() {
+        queueEdit = nil
+        queueTask?.cancel()
+        queueTask = nil
+        isUpdatingQueue = false
+        queueActionNotice = nil
+        serverQueue = []
+        activeRunID = nil
+        sendTask?.cancel()
+        sendTask = nil
         pollTask?.cancel()
         pollTask = nil
         threadId = nil
         threadLink = nil
         threadTitle = nil
-        pendingUserText = nil
+        pendingMessages = []
+        cliMessageIDs = [:]
+        queueHistory = [:]
+        failedSend = nil
         latestRunId = nil
         threadDriver = nil
         freshSessionArmed = false
+        canSteer = true
         sentSelection = nil
         sentSelectionLabel = nil
         withAnimation(Motion.layout) {
@@ -535,6 +747,7 @@ final class ChatStore: ObservableObject {
 
     /// The composer reports what the word before the cursor is asking for.
     func setTrigger(_ trigger: ComposerTrigger?) {
+        guard queueEdit == nil || trigger == nil else { return }
         guard trigger != commandTrigger else { return }
         let wasPath = commandTrigger?.kind == .path
         commandTrigger = trigger
@@ -700,8 +913,14 @@ final class ChatStore: ObservableObject {
     private enum RunExpectation {
         /// The CLI named the run. Nil means it didn't, so the first status is taken as ours.
         case run(String?)
-        /// An RPC send doesn't name its run; ours is the first one after this.
-        case newerThan(String?)
+        /// An RPC send can steer the same run, so use the message ID to confirm it.
+        case message(String, previousRun: String?)
+        case thread
+
+        var readsTimeline: Bool {
+            if case .run = self { return false }
+            return true
+        }
     }
 
     private func startPolling(expecting expectation: RunExpectation) {
@@ -712,15 +931,20 @@ final class ChatStore: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 do {
-                    let snapshot = try await self.client.show(threadId: threadId)
+                    async let snapshot = self.client.show(threadId: threadId)
+                    async let timeline = expectation.readsTimeline ? try? self.server.threadTimeline(threadId: threadId) : nil
+                    let (readback, delivery) = try await (snapshot, timeline)
                     if Task.isCancelled { return }
                     consecutiveErrors = 0
-                    if self.applySnapshot(snapshot, expecting: expectation) { return }
+                    if self.phase != .sending, self.applySnapshot(readback, timeline: delivery, expecting: expectation) { return }
                 } catch {
-                    consecutiveErrors += 1
-                    if consecutiveErrors >= 5 {
-                        self.phase = .failed(error.localizedDescription)
-                        return
+                    if Task.isCancelled { return }
+                    if self.phase != .sending {
+                        consecutiveErrors += 1
+                        if consecutiveErrors >= 5 {
+                            self.phase = .failed(error.localizedDescription)
+                            return
+                        }
                     }
                 }
                 try? await Task.sleep(nanoseconds: 800_000_000)
@@ -729,40 +953,58 @@ final class ChatStore: ObservableObject {
     }
 
     /// Returns true when the run has settled and polling can stop.
-    private func applySnapshot(_ snapshot: T3ThreadSnapshot, expecting expectation: RunExpectation) -> Bool {
+    private func applySnapshot(_ snapshot: T3ThreadSnapshot, timeline: T3Server.ThreadTimeline?, expecting expectation: RunExpectation) -> Bool {
         if let title = snapshot.title, !title.isEmpty { threadTitle = title }
         if let link = snapshot.link { threadLink = link }
-
-        // A user message can be attachments alone, so its empty text still counts.
-        var visible = snapshot.messages.filter { $0.role != "system" && (!$0.text.isEmpty || $0.role == "user") }
-        if let pending = pendingUserText {
-            if visible.contains(where: { $0.role == "user" && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == pending }) {
-                pendingUserText = nil
-            } else {
-                visible.append(T3Message(id: "pending", role: "user", text: pending, runId: nil))
+        if let timeline {
+            if timeline.canSteer != canSteer { canSteer = timeline.canSteer }
+            if timeline.queue != serverQueue { serverQueue = timeline.queue }
+            activeRunID = timeline.activeRunID
+            for message in timeline.messages {
+                if message.delivery == .wasQueued || message.delivery == .steeredFromQueue {
+                    queueHistory[message.id] = message.delivery
+                }
             }
         }
-        // Ids follow position so a message keeps its identity (and doesn't re-animate)
-        // when the server's copy replaces the local one.
-        visible = visible.enumerated().map { T3Message(id: "m\($0.offset)", role: $0.element.role, text: $0.element.text, runId: $0.element.runId) }
+
+        let projected = (timeline?.messages ?? []) + serverQueue.map(\.message)
+        let transcript = reconcileTranscript(snapshot.messages, projected: projected)
+        let transcriptIDs = Set(transcript.map(\.id))
+        let localIDs = Set(messages.map(\.id))
+        let confirmed = transcript + projected.filter { message in
+            !transcriptIDs.contains(message.id) &&
+            (localIDs.contains(message.id) || message.delivery == .queued || message.delivery == .steerPending)
+        }.map { message in
+            var message = message
+            let prior = queueHistory[message.id] ?? messages.first { $0.id == message.id }?.delivery
+            message.delivery = delivery(for: message, previous: prior)
+            return message
+        }
+        let confirmedIDs = Set(confirmed.map(\.id))
+        pendingMessages.removeAll { confirmedIDs.contains($0.id) }
+        let visible = confirmed + pendingMessages
         if visible != messages {
             withAnimation(Motion.layout) { messages = visible }
         }
 
-        // Until the server reports our run as the latest one, the thread's status
-        // still describes the previous turn.
         let isOurRun: Bool
         switch expectation {
         case let .run(id): isOurRun = id == nil || snapshot.latestRunId == id
-        case let .newerThan(previous): isOurRun = snapshot.latestRunId != nil && snapshot.latestRunId != previous
+        case let .message(id, previous):
+            isOurRun = !pendingMessages.contains { $0.id == id } || (timeline == nil && snapshot.latestRunId != nil && snapshot.latestRunId != previous)
+        case .thread: isOurRun = true
         }
-        guard isOurRun else { return false }
         latestRunId = snapshot.latestRunId
+        guard isOurRun else { return false }
 
         if snapshot.status == "waiting" || snapshot.pendingRequestCount > 0 {
             phase = .needsInput
             workingSince = nil
-            return true
+            return timeline?.hasQueuedRuns != true
+        }
+        if let timeline, timeline.activeRunID != nil || timeline.hasQueuedRuns {
+            phase = timeline.activeRunID != nil ? .working : .queued
+            return false
         }
         if Self.terminalStatuses.contains(snapshot.status) {
             switch snapshot.status {
@@ -776,5 +1018,38 @@ final class ChatStore: ObservableObject {
         }
         phase = .working
         return false
+    }
+
+    /// The CLI includes full message text and older history. Match its rows to the server's
+    /// projection for stable message IDs and delivery labels.
+    private func reconcileTranscript(_ remote: [T3Message], projected: [T3Message]) -> [T3Message] {
+        var usedIDs: Set<String> = []
+        return remote.filter { $0.role != "system" && (!$0.text.isEmpty || $0.role == "user") }.map { message in
+            func matches(_ candidate: T3Message) -> Bool {
+                !usedIDs.contains(candidate.id) && candidate.runId != nil && candidate.runId == message.runId &&
+                candidate.role == message.role && candidate.text == message.text
+            }
+            let serverRow = projected.first(where: matches)
+            let previous = messages.first(where: matches)
+            let previousID = cliMessageIDs[message.id].flatMap { usedIDs.contains($0) ? nil : $0 }
+            let pending = projected.isEmpty ? pendingMessages.first { candidate in
+                !usedIDs.contains(candidate.id) && message.role == "user" &&
+                candidate.text == message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            } : nil
+            let id = serverRow?.id ?? previous?.id ?? previousID ?? pending?.id ?? message.id
+            cliMessageIDs[message.id] = id
+            usedIDs.insert(id)
+            let prior = queueHistory[id] ?? messages.first { $0.id == id }?.delivery
+            return T3Message(id: id, role: message.role, text: message.text, runId: message.runId, delivery: delivery(for: serverRow, previous: prior))
+        }
+    }
+
+    private func delivery(for serverRow: T3Message?, previous: T3Message.Delivery?) -> T3Message.Delivery? {
+        if let state = serverRow?.delivery { return state }
+        switch previous {
+        case .queueing, .checking, .unconfirmed: return serverRow == nil ? .unconfirmed : .sent
+        case .queued, .steerPending: return serverRow == nil ? previous : .wasQueued
+        default: return previous
+        }
     }
 }

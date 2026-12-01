@@ -500,9 +500,22 @@ actor T3Server {
         }
     }
 
+    enum DispatchMode: Equatable {
+        case send, queue, steer
+
+        var label: String {
+            switch self {
+            case .send: return "Send"
+            case .queue: return "Queue"
+            case .steer: return "Steer"
+            }
+        }
+    }
+
     /// Starts a thread with its first message. Returns the thread id.
     func launchThread(
         project: String,
+        messageId: String,
         text: String,
         attachments: [OutgoingAttachment],
         model: ModelSelection,
@@ -517,7 +530,7 @@ actor T3Server {
             .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
         let title = String((firstLine ?? attachments.first?.name ?? "New thread").prefix(80))
         let workspace: [String: Any] = worktreeBase.map { ["type": "worktree", "baseRef": $0] } ?? ["type": "root"]
-        var message: [String: Any] = ["messageId": UUID().uuidString.lowercased(), "text": text, "attachments": uploaded]
+        var message: [String: Any] = ["messageId": messageId, "text": text, "attachments": uploaded]
         if let context { message["context"] = context }
         let payload: [String: Any] = [
             "commandId": UUID().uuidString.lowercased(),
@@ -536,15 +549,16 @@ actor T3Server {
         return (reply as? [String: Any])?["threadId"] as? String ?? threadId
     }
 
-    /// Sends a follow-up. `queue` holds it until the running turn ends.
+    /// Sends a follow-up. Steering targets the active turn at dispatch time.
     /// `model` switches the thread to another model or other options from this message on.
     func sendMessage(
         threadId: String,
+        messageId: String,
         text: String,
         attachments: [OutgoingAttachment],
         model: ModelSelection? = nil,
         freshContext: Bool = false,
-        queue: Bool
+        mode: DispatchMode
     ) async throws {
         let (uploaded, context) = try await upload(attachments)
         var payload: [String: Any] = [
@@ -553,15 +567,160 @@ actor T3Server {
             "createdBy": "user",
             "creationSource": "web",
             "threadId": threadId,
-            "messageId": UUID().uuidString.lowercased(),
+            "messageId": messageId,
             "text": text,
             "attachments": uploaded,
-            "dispatchMode": ["type": queue ? "queue_after_active" : "start_immediately"],
+            "dispatchMode": ["type": mode == .queue ? "queue_after_active" : "start_immediately"],
         ]
+        if mode == .steer { payload["deliveryIntent"] = "steer" }
         if let context { payload["context"] = context }
         if let model { payload["modelSelection"] = model.json }
         if freshContext { payload["freshContext"] = true }
         _ = try await call("orchestration.dispatchCommand", payload: payload)
+    }
+
+    struct QueuedMessage: Identifiable, Equatable {
+        struct Attachment: Identifiable, Equatable {
+            let id: String
+            let name: String
+            let isImage: Bool
+        }
+
+        var id: String { message.id }
+        let message: T3Message
+        let attachments: [Attachment]
+        let canSendNow: Bool
+        let canEdit: Bool
+    }
+
+    enum QueueAction {
+        case sendNow(targetRunID: String?)
+        case remove
+        case edit(String)
+    }
+
+    func updateQueuedRun(threadId: String, runId: String, action: QueueAction) async throws {
+        var command: [String: Any] = ["commandId": UUID().uuidString.lowercased(), "threadId": threadId]
+        switch action {
+        case let .sendNow(targetRunID?):
+            command["type"] = "queued-message.promote-to-steer"
+            command["queuedRunId"] = runId
+            command["targetRunId"] = targetRunID
+        case .sendNow(nil):
+            command["type"] = "queued-run.start"
+            command["runId"] = runId
+        case .remove:
+            command["type"] = "queued-run.cancel"
+            command["runId"] = runId
+        case let .edit(text):
+            command["type"] = "queued-run.edit"
+            command["runId"] = runId
+            command["text"] = text
+        }
+        _ = try await call("orchestration.dispatchCommand", payload: command)
+    }
+
+    func queueImageURL(_ attachment: QueuedMessage.Attachment) async throws -> URL? {
+        let origin = try serverOrigin()
+        let response = try await call("assets.createUrl", payload: [
+            "resource": ["_tag": "attachment", "attachmentId": attachment.id, "fileName": attachment.name],
+        ])
+        guard let path = (response as? [String: Any])?["relativeUrl"] as? String,
+              path.hasPrefix("/api/assets/"),
+              let url = URL(string: path, relativeTo: origin)?.absoluteURL else { return nil }
+        return url
+    }
+
+    struct ThreadTimeline {
+        let messages: [T3Message]
+        let queue: [QueuedMessage]
+        let activeRunID: String?
+        let hasQueuedRuns: Bool
+        let canSteer: Bool
+    }
+
+    /// The CLI's transcript omits message IDs, delivery intents and queue state.
+    func threadTimeline(threadId: String) async throws -> ThreadTimeline {
+        let value = try await call("orchestration.getThreadProjection", payload: ["threadId": threadId])
+        guard let projection = value as? [String: Any],
+              let rows = projection["visibleTurnItems"] as? [[String: Any]],
+              let runs = projection["runs"] as? [[String: Any]] else {
+            throw T3ServerError.rpc("Couldn't read the T3 Code transcript.")
+        }
+        let bodies = (projection["messages"] as? [[String: Any]] ?? [])
+        let bodiesByID = Dictionary(bodies.compactMap { body -> (String, [String: Any])? in
+            guard let id = body["id"] as? String else { return nil }
+            return (id, body)
+        }, uniquingKeysWith: { _, last in last })
+        let queuedRuns = runs.filter { $0["status"] as? String == "queued" }
+        let queuedMessageIDs = Set(queuedRuns.compactMap { $0["userMessageId"] as? String })
+        let items = rows.compactMap { $0["item"] as? [String: Any] }
+        var seen: Set<String> = []
+        let messages = items.compactMap { item -> T3Message? in
+            guard let type = item["type"] as? String, type == "user_message" || type == "assistant_message",
+                  let id = item["messageId"] as? String, item["createdBy"] as? String != "system",
+                  item["idleCompaction"] == nil, !queuedMessageIDs.contains(id) else { return nil }
+            let body = bodiesByID[id]?["text"] as? String ?? ""
+            let text = item["textOmitted"] as? Bool == true ? body : item["text"] as? String ?? body
+            let role = type == "user_message" ? "user" : "assistant"
+            guard role == "user" || !text.isEmpty, seen.insert(id).inserted else { return nil }
+            let runID = item["runId"] as? String
+            let delivery: T3Message.Delivery?
+            switch item["inputIntent"] as? String {
+            case "steer": delivery = .steered
+            case "promoted_queued_to_steer": delivery = .steeredFromQueue
+            case "queued_turn": delivery = .wasQueued
+            default: delivery = nil
+            }
+            return T3Message(id: id, role: role, text: text, runId: runID, delivery: delivery)
+        }
+        let active = runs.filter { ["preparing", "starting", "running", "waiting"].contains($0["status"] as? String ?? "") }
+            .max { ($0["ordinal"] as? Int ?? 0) < ($1["ordinal"] as? Int ?? 0) }
+        let activeRunID = active?["id"] as? String
+        let providerThreads = projection["providerThreads"] as? [[String: Any]] ?? []
+        let providerThread = providerThreads.first { $0["id"] as? String == active?["providerThreadId"] as? String }
+        let sessions = projection["providerSessions"] as? [[String: Any]] ?? []
+        let session = sessions.first { $0["id"] as? String == providerThread?["providerSessionId"] as? String }
+        let capabilities = session?["capabilities"] as? [String: Any]
+        let turns = capabilities?["turns"] as? [String: Any]
+        let canSteer = turns.map {
+            $0["supportsActiveSteering"] as? Bool == true ||
+            ($0["supportsInterrupt"] as? Bool == true && $0["supportsSteeringByInterruptRestart"] as? Bool == true)
+        }
+        let activeStatus = active?["status"] as? String
+        let preparing = activeStatus == "preparing" || activeStatus == "starting"
+        let providerTurns = projection["providerTurns"] as? [[String: Any]] ?? []
+        let providerRunning = providerTurns.contains { turn in
+            turn["status"] as? String == "running" && turn["runAttemptId"] as? String == active?["activeAttemptId"] as? String
+        }
+        let stopping = (projection["turnItems"] as? [[String: Any]] ?? items).contains { item in
+            item["runId"] as? String == activeRunID && item["type"] as? String == "run_interrupt_request" && item["status"] as? String != "cancelled"
+        }
+        let canPromote = !stopping && (preparing && canSteer != false || activeStatus == "running" && providerRunning && canSteer == true)
+        let queue = queuedRuns.sorted { left, right in
+            let leftOrdinal = left["ordinal"] as? Int ?? 0
+            let rightOrdinal = right["ordinal"] as? Int ?? 0
+            return (left["queuePosition"] as? Int ?? leftOrdinal, leftOrdinal) < (right["queuePosition"] as? Int ?? rightOrdinal, rightOrdinal)
+        }.compactMap { run -> QueuedMessage? in
+            // Queued messages live in the projection's message bodies before they have a timeline item.
+            guard let id = run["userMessageId"] as? String, let runID = run["id"] as? String else { return nil }
+            let body = bodiesByID[id]
+            guard body?["notification"] == nil, body?["delegatedCompletion"] == nil else { return nil }
+            let attachments = (body?["attachments"] as? [[String: Any]] ?? []).compactMap { raw -> QueuedMessage.Attachment? in
+                guard let attachmentID = raw["id"] as? String, let name = raw["name"] as? String else { return nil }
+                return QueuedMessage.Attachment(id: attachmentID, name: name, isImage: raw["type"] as? String == "image")
+            }
+            let steering = run["steerWhenReadyRunId"] is String
+            let message = T3Message(id: id, role: "user", text: body?["text"] as? String ?? "", runId: runID,
+                                    delivery: steering ? .steerPending : .queued)
+            let sendNow = !steering && (activeRunID == nil || canPromote && run["freshContext"] as? Bool != true)
+            let context = body?["context"] as? [String: Any]
+            return QueuedMessage(message: message, attachments: attachments, canSendNow: sendNow, canEdit: body != nil && context?["guest"] == nil)
+        }
+        return ThreadTimeline(
+            messages: Array(messages.suffix(50)), queue: queue, activeRunID: activeRunID,
+            hasQueuedRuns: !queuedRuns.isEmpty, canSteer: canSteer ?? true
+        )
     }
 
     /// Uploads each attachment. Returns the message's attachment list, and the context records
@@ -626,7 +785,7 @@ actor T3Server {
         request.timeoutInterval = 8
         request.setValue("Bearer \(try bearerToken())", forHTTPHeaderField: "Authorization")
         request.setValue("2", forHTTPHeaderField: "x-t3-orchestration-protocol")
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, _) = try await requestData(request)
         let projects = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["projects"] as? [[String: Any]] ?? []
         return projects.filter { $0["deletedAt"] is NSNull || $0["deletedAt"] == nil }
     }
@@ -665,7 +824,7 @@ actor T3Server {
         ticketRequest.httpMethod = "POST"
         ticketRequest.timeoutInterval = 8
         ticketRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: ticketRequest)
+        let (data, response) = try await requestData(ticketRequest)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 || status == 403, !retried {
             session = nil // revoked or expired; sign in again once
@@ -729,6 +888,15 @@ actor T3Server {
                     continue
                 }
             }
+        }
+    }
+
+    /// These HTTP requests happen before the message RPC is sent.
+    private func requestData(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            return try await URLSession.shared.data(for: request)
+        } catch let error as URLError where error.code == .cannotConnectToHost {
+            throw T3ServerError.notRunning
         }
     }
 

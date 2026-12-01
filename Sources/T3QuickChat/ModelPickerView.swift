@@ -9,6 +9,7 @@ import SwiftUI
 /// outside closes it.
 struct ModelPicker: View {
     @ObservedObject var store: ChatStore
+    let height: CGFloat
     var onClose: () -> Void
 
     enum Tab: Hashable {
@@ -58,9 +59,7 @@ struct ModelPicker: View {
     static let width: CGFloat = 560
     private let railWidth: CGFloat = 44
     private let optionsWidth: CGFloat = 192
-    private let bodyHeight: CGFloat = 346
     private let rowHeight: CGFloat = 32
-    private let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
     private enum Palette {
         static let background = Theme.card
@@ -160,19 +159,13 @@ struct ModelPicker: View {
                 Rectangle().fill(Palette.border).frame(width: 1)
                 optionsColumn
             }
-            .frame(height: bodyHeight)
+            .frame(maxHeight: .infinity)
             footer
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: Self.width)
+        .frame(width: Self.width, height: height)
         .background(Palette.background)
-        .clipShape(shape)
-        .overlay(
-            shape.strokeBorder(
-                LinearGradient(colors: [.white.opacity(0.13), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom),
-                lineWidth: 1
-            )
-        )
-        .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
+        .clipped()
         .background(shortcuts)
         .onAppear(perform: open)
         .onChange(of: query) { _, _ in
