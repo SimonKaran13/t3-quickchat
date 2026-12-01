@@ -733,9 +733,11 @@ actor T3Server {
             let type = attachment.isImage ? "image" : "file"
             let name = String(attachment.name.prefix(255))
             let mimeType = String(attachment.mimeType.prefix(100))
-            let minted = try await call("attachments.createUploadUrl", payload: [
-                "type": type, "name": name, "mimeType": mimeType, "sizeBytes": attachment.data.count,
-            ])
+            let minted = try await checkConnectionBeforeDispatch {
+                try await call("attachments.createUploadUrl", payload: [
+                    "type": type, "name": name, "mimeType": mimeType, "sizeBytes": attachment.data.count,
+                ])
+            }
             guard let minted = minted as? [String: Any],
                   let attachmentId = minted["attachmentId"] as? String,
                   let relativeURL = minted["relativeUrl"] as? String,
@@ -746,11 +748,8 @@ actor T3Server {
             request.httpMethod = "POST"
             request.timeoutInterval = 120
             request.setValue(mimeType, forHTTPHeaderField: "Content-Type")
-            let response: URLResponse
-            do {
-                (_, response) = try await URLSession.shared.upload(for: request, from: attachment.data)
-            } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .networkConnectionLost {
-                throw T3ServerError.notRunning
+            let (_, response) = try await checkConnectionBeforeDispatch {
+                try await URLSession.shared.upload(for: request, from: attachment.data)
             }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard (200 ..< 300).contains(status) else {
@@ -898,9 +897,13 @@ actor T3Server {
 
     /// These HTTP requests happen before the message RPC is sent.
     private func requestData(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        try await checkConnectionBeforeDispatch { try await URLSession.shared.data(for: request) }
+    }
+
+    private func checkConnectionBeforeDispatch<T>(_ operation: () async throws -> T) async throws -> T {
         do {
-            return try await URLSession.shared.data(for: request)
-        } catch let error as URLError where error.code == .cannotConnectToHost {
+            return try await operation()
+        } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .networkConnectionLost {
             throw T3ServerError.notRunning
         }
     }
