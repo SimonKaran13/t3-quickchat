@@ -440,7 +440,6 @@ final class ChatStore: ObservableObject {
         let runtimeMode: String
         let selection: T3Server.ModelSelection?
         let selectionLabel: String?
-        let switched: Bool
         let fresh: Bool
         let mode: T3Server.DispatchMode
     }
@@ -571,7 +570,6 @@ final class ChatStore: ObservableObject {
         }
         if threadDriver == nil { threadDriver = model?.driver }
         let selection = model.map { T3Server.ModelSelection(instanceId: $0.instanceId, model: $0.slug, options: startOptions(for: $0)) }
-        // A follow-up after the model or its options changed switches the thread over.
         let submission = Submission(
             text: draft.trimmingCharacters(in: .whitespacesAndNewlines),
             files: attachments,
@@ -580,7 +578,6 @@ final class ChatStore: ObservableObject {
             runtimeMode: catalog.defaultRuntimeMode,
             selection: selection,
             selectionLabel: selectionLabel,
-            switched: threadId != nil && selection != nil && selection?.signature != sentSelection,
             fresh: freshSessionArmed && threadId != nil,
             mode: mode
         )
@@ -592,17 +589,20 @@ final class ChatStore: ObservableObject {
             attachmentNotice = nil
             let images = submission.files.filter(\.isImage)
             if !images.isEmpty { sentAttachments[submission.id] = images }
-            if submission.switched, let before = sentSelectionLabel, let label = submission.selectionLabel, before != label {
-                modelSwitches[submission.id] = "\(before) → \(label)"
-            }
             messages.append(T3Message(id: submission.id, role: "user", text: submission.text, runId: nil))
         }
         send(submission)
     }
 
     private func send(_ submission: Submission) {
+        // A later send may have changed the thread's model since an offline attempt.
+        let switched = threadId != nil && submission.selection != nil && submission.selection?.signature != sentSelection
         withAnimation(Motion.layout) {
             failedSends.removeValue(forKey: submission.id)
+            modelSwitches[submission.id] = nil
+            if switched, let before = sentSelectionLabel, let label = submission.selectionLabel, before != label {
+                modelSwitches[submission.id] = "\(before) → \(label)"
+            }
             if let index = messages.firstIndex(where: { $0.id == submission.id }), submission.mode != .send {
                 messages[index].delivery = submission.mode == .queue ? .queueing : .checking
             }
@@ -620,7 +620,7 @@ final class ChatStore: ObservableObject {
                     expectation = .message(submission.id, previousRun: latestRunId)
                     try await server.sendMessage(
                         threadId: threadId, messageId: submission.id, text: submission.text, attachments: outgoing,
-                        model: submission.switched ? submission.selection : nil,
+                        model: switched ? submission.selection : nil,
                         freshContext: submission.fresh, mode: submission.mode
                     )
                 } else if let selection = submission.selection {

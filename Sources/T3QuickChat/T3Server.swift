@@ -749,7 +749,7 @@ actor T3Server {
             let response: URLResponse
             do {
                 (_, response) = try await URLSession.shared.upload(for: request, from: attachment.data)
-            } catch let error as URLError where error.code == .cannotConnectToHost {
+            } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .networkConnectionLost {
                 throw T3ServerError.notRunning
             }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
