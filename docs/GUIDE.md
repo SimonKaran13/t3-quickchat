@@ -29,6 +29,7 @@ sends them. The message bubble then shows **Sent from queue** or **Steered from 
 **⌘⇧Return** sends the first queued message when that key isn't sending the draft.
 Click the pencil to edit a queued message in the composer, or press **⌥↑** for the last one.
 Saving or cancelling restores your draft.
+If T3 Code is offline, each failed message has its own **Resend** action.
 Quick Chat follows T3 Code's send shortcut setting. When sending requires ⌘Return,
 ⌘⇧Return uses the opposite action. Use ⇧Return or ⌥Return to insert a new line.
 

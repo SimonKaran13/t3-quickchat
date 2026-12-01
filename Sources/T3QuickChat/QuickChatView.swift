@@ -252,12 +252,20 @@ struct QuickChatView: View {
                             ModelSwitchDivider(text: change)
                                 .transition(.opacity)
                         }
-                        MessageRow(
-                            message: message,
-                            attachments: store.sentAttachments[message.id] ?? [],
-                            skills: store.knownSkillNames
-                        )
-                            .transition(.opacity.combined(with: .offset(y: 8)))
+                        VStack(alignment: .trailing, spacing: 4) {
+                            MessageRow(
+                                message: message,
+                                attachments: store.sentAttachments[message.id] ?? [],
+                                skills: store.knownSkillNames
+                            )
+                            if store.hasFailedSend(message.id) {
+                                Button("Resend") { store.resend(message.id) }
+                                    .buttonStyle(.link)
+                                    .font(.system(size: 12))
+                                    .disabled(!store.canUpdateQueue || store.editingQueuedMessageID != nil)
+                            }
+                        }
+                        .transition(.opacity.combined(with: .offset(y: 8)))
                     }
                     statusRow
                     Color.clear.frame(height: 1).id("bottom")
@@ -416,11 +424,6 @@ struct QuickChatView: View {
                     Text(message)
                         .foregroundStyle(Theme.secondary)
                         .textSelection(.enabled)
-                    if store.canResend {
-                        Button("Resend", action: store.resend)
-                            .buttonStyle(.link)
-                            .fixedSize()
-                    }
                 }
             case .idle:
                 EmptyView()

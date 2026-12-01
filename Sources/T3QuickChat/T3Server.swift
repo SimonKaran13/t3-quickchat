@@ -746,7 +746,12 @@ actor T3Server {
             request.httpMethod = "POST"
             request.timeoutInterval = 120
             request.setValue(mimeType, forHTTPHeaderField: "Content-Type")
-            let (_, response) = try await URLSession.shared.upload(for: request, from: attachment.data)
+            let response: URLResponse
+            do {
+                (_, response) = try await URLSession.shared.upload(for: request, from: attachment.data)
+            } catch let error as URLError where error.code == .cannotConnectToHost {
+                throw T3ServerError.notRunning
+            }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard (200 ..< 300).contains(status) else {
                 throw T3ServerError.rpc("Uploading \"\(name)\" failed (\(status)).")

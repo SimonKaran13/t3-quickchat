@@ -143,6 +143,7 @@ final class ComposerTextView: NSTextView {
     override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
 
     override func keyDown(with event: NSEvent) {
+        guard isEditable else { return super.keyDown(with: event) }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if event.keyCode == 126, modifiers == .option, !hasMarkedText(), !event.isARepeat, onEditLastQueued() { return }
         // Handle Return and keypad Enter before the text system interprets their modifiers.
@@ -334,7 +335,10 @@ struct ComposerEditor: NSViewRepresentable {
         // MARK: Store → view
 
         func syncFromStore() {
-            guard let textView, parent.store.draft != shown else { return }
+            guard let textView else { return }
+            let store = parent.store
+            textView.isEditable = store.editingQueuedMessageID == nil || !store.isUpdatingQueue
+            guard store.draft != shown else { return }
             let draft = parent.store.draft
             let content = NSMutableAttributedString(string: draft, attributes: Self.baseAttributes)
             let byContext = Dictionary(parent.store.attachments.map { ($0.contextId, $0) }, uniquingKeysWith: { first, _ in first })

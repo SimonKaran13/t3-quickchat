@@ -156,7 +156,7 @@ final class ChatStore: ObservableObject {
     private var cliMessageIDs: [String: String] = [:]
     /// Keep confirmed queue history when a later projection no longer includes those rows.
     private var queueHistory: [String: T3Message.Delivery] = [:]
-    private var failedSend: Submission?
+    @Published private var failedSends: [String: Submission] = [:]
     private var sendTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
 
@@ -542,7 +542,7 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    var canResend: Bool { failedSend != nil }
+    func hasFailedSend(_ messageID: String) -> Bool { failedSends[messageID] != nil }
 
     var showsFollowUpActions: Bool { threadId != nil && (phase == .working || phase == .needsInput) }
 
@@ -554,8 +554,8 @@ final class ChatStore: ObservableObject {
         return (composerPreferences.followUp == .queue) != alternate ? .queue : .steer
     }
 
-    func resend() {
-        guard let failedSend, canUpdateQueue, queueEdit == nil else { return }
+    func resend(_ messageID: String) {
+        guard let failedSend = failedSends[messageID], canUpdateQueue, queueEdit == nil else { return }
         send(failedSend)
     }
 
@@ -601,8 +601,8 @@ final class ChatStore: ObservableObject {
     }
 
     private func send(_ submission: Submission) {
-        failedSend = nil
         withAnimation(Motion.layout) {
+            failedSends.removeValue(forKey: submission.id)
             if let index = messages.firstIndex(where: { $0.id == submission.id }), submission.mode != .send {
                 messages[index].delivery = submission.mode == .queue ? .queueing : .checking
             }
@@ -659,10 +659,10 @@ final class ChatStore: ObservableObject {
                 if case T3ServerError.notRunning = error {
                     pollTask?.cancel()
                     pollTask = nil
-                    failedSend = submission
+                    failedSends[submission.id] = submission
                 }
                 // Hand the message back so the attachments aren't lost with the failed send.
-                if failedSend == nil, !submission.files.isEmpty, attachments.isEmpty, draft.isEmpty {
+                if failedSends[submission.id] == nil, !submission.files.isEmpty, attachments.isEmpty, draft.isEmpty {
                     attachments = submission.files
                     draft = submission.text
                 }
@@ -689,7 +689,7 @@ final class ChatStore: ObservableObject {
         pendingMessages = []
         cliMessageIDs = [:]
         queueHistory = [:]
-        failedSend = nil
+        failedSends = [:]
         latestRunId = nil
         threadDriver = nil
         freshSessionArmed = false
@@ -982,7 +982,8 @@ final class ChatStore: ObservableObject {
         }
         let confirmedIDs = Set(confirmed.map(\.id))
         pendingMessages.removeAll { confirmedIDs.contains($0.id) }
-        let visible = confirmed + pendingMessages
+        let unsent = messages.filter { failedSends[$0.id] != nil && !confirmedIDs.contains($0.id) }
+        let visible = confirmed + pendingMessages + unsent
         if visible != messages {
             withAnimation(Motion.layout) { messages = visible }
         }
@@ -996,6 +997,8 @@ final class ChatStore: ObservableObject {
         }
         latestRunId = snapshot.latestRunId
         guard isOurRun else { return false }
+        // The CLI can see a completed turn before the queue snapshot catches up.
+        guard timeline != nil || serverQueue.isEmpty else { return false }
 
         if snapshot.status == "waiting" || snapshot.pendingRequestCount > 0 {
             phase = .needsInput
