@@ -26,6 +26,10 @@ struct QuickChatView: View {
     var onDropAccepted: () -> Void = {}
 
     @State private var transcriptHeight: CGFloat = 0
+    /// How far the transcript is scrolled, and whether it should keep up with new lines. Scrolling
+    /// up to read stops it following until the reader is back at the bottom or sends something.
+    @State private var transcriptOffset: CGFloat = 0
+    @State private var followsTranscript = true
     @State private var queueHeight: CGFloat = 0
     @State private var queueRowsHeight: CGFloat = 0
     @State private var headerHeight: CGFloat = 0
@@ -276,16 +280,39 @@ struct QuickChatView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                     withAnimation(Motion.layout) { transcriptHeight = height }
                 }
+                .onGeometryChange(for: CGFloat.self) {
+                    -$0.frame(in: .named(Self.transcriptSpace)).minY
+                } action: { offset in
+                    transcriptScrolled(to: offset)
+                }
             }
+            .coordinateSpace(.named(Self.transcriptSpace))
             .scrollIndicators(.automatic)
-            .onChange(of: store.messages) { _, _ in
+            .onChange(of: store.messages) { old, new in
+                // Your own message always brings the transcript back down.
+                if new.count > old.count, new.last?.role == "user" { followsTranscript = true }
+                guard followsTranscript else { return }
                 withAnimation(Motion.layout) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
-            .onChange(of: store.phase) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: store.phase) { _, _ in
+                if followsTranscript { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
             .onChange(of: visibleQueueHeight) { _, _ in
-                if !store.modelPickerOpen { proxy.scrollTo("bottom", anchor: .bottom) }
+                if followsTranscript && !store.modelPickerOpen { proxy.scrollTo("bottom", anchor: .bottom) }
             }
         }
+    }
+
+    private static let transcriptSpace = "transcript"
+
+    /// New lines only scroll the transcript while it's at the bottom. Before, every streamed
+    /// update jumped there, so a reader scrolled up to an earlier line was thrown down to the
+    /// end and back on each update.
+    private func transcriptScrolled(to offset: CGFloat) {
+        // Lines added at the end leave the offset as it is, so a smaller one means scrolling up.
+        if offset < transcriptOffset - 1 { followsTranscript = false }
+        if transcriptHeight - offset - transcriptViewportHeight <= 24 { followsTranscript = true }
+        transcriptOffset = offset
     }
 
     private var queueLane: some View {
