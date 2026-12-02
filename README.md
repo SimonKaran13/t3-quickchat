@@ -3,14 +3,14 @@
 </p>
 
 <p align="center">
-  Press <b>⌥Space</b> anywhere, even over full-screen apps, type a prompt, and a
-  <a href="https://t3.codes">T3 Code</a> agent gets to work. <b>⌘O</b> continues the thread in the full app.
+  Prompt quickly from anywhere on your PC, even over full-screen apps, and
+  <a href="https://t3.codes">T3 Code</a> gets to work.
 </p>
+
+Inspired by the Codex app's old quick-chat prompt overlay that got removed.
 
 It's a separate macOS app that doesn't patch T3 Code. Its threads are ordinary T3 Code
 threads, and your projects, models, favorites, commands and skills all come live from T3 Code.
-
-> An unofficial community project, not made or endorsed by the T3 Code team.
 
 ## Install
 
@@ -19,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/SimonKaran13/t3-quickchat/main/inst
 ```
 
 Needs macOS 14+ and [T3 Code](https://t3.codes) 0.1.13+, opened at least once. The installer
-checks that, asks which shortcut to use on a first install, and starts the app from the menu bar. Updates install
+does a checks, then asks which shortcut to use, and starts the app from the menu bar. Updates install
 themselves while the bar is idle.
 
 Uninstall with `t3qc uninstall`.
