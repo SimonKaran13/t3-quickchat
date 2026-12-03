@@ -811,15 +811,65 @@ private struct Segment: View {
     }
 }
 
-/// The bolt T3 Code shows for Fast; doubled for Ultrafast.
+/// The bolt T3 Code shows for Fast. For Ultrafast it draws, as T3 Code does,
+/// an outlined bolt 3pt behind a filled one, with a gap cut around the front bolt.
 struct SpeedBolt: View {
     var ultra = false
+    var size: CGFloat = 12
 
     var body: some View {
-        HStack(spacing: -4) {
-            Image(systemName: "bolt.fill")
-            if ultra { Image(systemName: "bolt.fill") }
+        let unit = size / 24 // lucide draws on a 24pt grid with 2pt strokes
+        if ultra {
+            ZStack(alignment: .topLeading) {
+                ZapShape()
+                    .stroke(style: StrokeStyle(lineWidth: 2 * unit, lineCap: .round, lineJoin: .round))
+                    .frame(width: size, height: size)
+                    .offset(x: size / 4)
+                ZapShape()
+                    .stroke(style: StrokeStyle(lineWidth: 4 * unit, lineCap: .round, lineJoin: .round))
+                    .frame(width: size, height: size)
+                    .blendMode(.destinationOut)
+                ZapShape()
+                    .fill()
+                    .frame(width: size, height: size)
+            }
+            .frame(width: size * 1.25, height: size, alignment: .topLeading)
+            .compositingGroup()
+        } else {
+            ZStack {
+                ZapShape().fill()
+                ZapShape().stroke(style: StrokeStyle(lineWidth: 2 * unit, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: size, height: size)
         }
-        .font(.system(size: 9.5))
+    }
+}
+
+/// Lucide's `zap` icon, the bolt T3 Code uses, scaled from its 24pt grid.
+struct ZapShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let s = min(rect.width, rect.height) / 24
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * s, y: rect.minY + y * s) }
+        var path = Path()
+        path.move(to: p(4, 14))
+        path.addCurve(to: p(3.0945, 13.4317), control1: p(3.6137, 14.0013), control2: p(3.2613, 13.7801))
+        path.addCurve(to: p(3.22, 12.37), control1: p(2.9278, 13.0832), control2: p(2.9767, 12.67))
+        path.addLine(to: p(13.12, 2.17))
+        path.addCurve(to: p(13.7337, 2.0565), control1: p(13.273, 1.9935), control2: p(13.5278, 1.9463))
+        path.addCurve(to: p(13.98, 2.63), control1: p(13.9397, 2.1667), control2: p(14.0419, 2.4048))
+        path.addLine(to: p(12.06, 8.65))
+        path.addCurve(to: p(12.1761, 9.5714), control1: p(11.9451, 8.9576), control2: p(11.9885, 9.302))
+        path.addCurve(to: p(13, 10), control1: p(12.3637, 9.8409), control2: p(12.6717, 10.0011))
+        path.addLine(to: p(20, 10))
+        path.addCurve(to: p(20.9055, 10.5683), control1: p(20.3863, 9.9987), control2: p(20.7387, 10.2199))
+        path.addCurve(to: p(20.78, 11.63), control1: p(21.0722, 10.9168), control2: p(21.0233, 11.33))
+        path.addLine(to: p(10.88, 21.83))
+        path.addCurve(to: p(10.2663, 21.9435), control1: p(10.727, 22.0065), control2: p(10.4722, 22.0537))
+        path.addCurve(to: p(10.02, 21.37), control1: p(10.0603, 21.8333), control2: p(9.9581, 21.5952))
+        path.addLine(to: p(11.94, 15.35))
+        path.addCurve(to: p(11.8239, 14.4286), control1: p(12.0549, 15.0424), control2: p(12.0115, 14.698))
+        path.addCurve(to: p(11, 14), control1: p(11.6363, 14.1591), control2: p(11.3283, 13.9989))
+        path.closeSubpath()
+        return path
     }
 }
