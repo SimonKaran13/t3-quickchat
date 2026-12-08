@@ -10,5 +10,10 @@ let package = Package(
             path: "Sources/T3QuickChat",
             linkerSettings: [.linkedFramework("Carbon")]
         ),
+        .testTarget(
+            name: "T3QuickChatTests",
+            dependencies: ["T3QuickChat"],
+            path: "Tests/T3QuickChatTests"
+        ),
     ]
 )
