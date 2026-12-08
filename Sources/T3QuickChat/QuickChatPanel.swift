@@ -213,6 +213,7 @@ final class QuickChatController {
     func show() {
         generation += 1
         if !panel.isVisible || !store.presented {
+            store.startT3IfNeeded()
             if !store.hasConversation {
                 store.refreshBranches()
                 store.refreshCatalog()

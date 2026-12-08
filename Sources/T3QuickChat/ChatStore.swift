@@ -24,6 +24,34 @@ enum T3App {
         guard let url = url(named: name) else { return }
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
     }
+
+    /// True when T3 Code's server is up: its runtime file names a live process.
+    static var serverIsRunning: Bool {
+        let url = T3Server.dataDirectory.appendingPathComponent("userdata/server-runtime.json")
+        guard let data = try? Data(contentsOf: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let pid = json["pid"] as? Int else { return false }
+        return kill(pid_t(pid), 0) == 0 || errno == EPERM
+    }
+
+    /// Starts T3 Code behind other windows when its server isn't up, and waits for the server.
+    /// False when the app isn't installed or the server didn't come up within `timeout` seconds.
+    static func startServer(named name: String, timeout: TimeInterval = 45) async -> Bool {
+        if serverIsRunning { return true }
+        guard let url = url(named: name) else { return false }
+        if !NSWorkspace.shared.runningApplications.contains(where: { $0.bundleURL?.standardizedFileURL.path == url.standardizedFileURL.path }) {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = false
+            configuration.hides = true
+            _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if serverIsRunning { return true }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        return serverIsRunning
+    }
 }
 
 struct T3ComposerPreferences: Equatable {
@@ -145,6 +173,9 @@ final class ChatStore: ObservableObject {
     private(set) var server: T3Server
     private var catalogFetchedAt = Date.distantPast
     private var catalogLoading = false
+    /// True while a send waits for T3 Code to start.
+    @Published private(set) var startingT3 = false
+    private var serverStart: Task<Bool, Never>?
     private var threadId: String?
     /// The provider the thread runs on. A thread can change model, but not provider.
     @Published private(set) var threadDriver: String?
@@ -205,6 +236,23 @@ final class ChatStore: ObservableObject {
                 resolveSelection(final: false)
             }
         }
+    }
+
+    /// Starts T3 Code when its server isn't up, so the bar works without opening the app first.
+    /// Opening the bar calls this to get a head start; a send waits on the returned task.
+    @discardableResult
+    func startT3IfNeeded() -> Task<Bool, Never>? {
+        if let serverStart { return serverStart }
+        guard !T3App.serverIsRunning else { return nil }
+        let name = config.t3AppName
+        let task = Task { () -> Bool in
+            let started = await T3App.startServer(named: name)
+            serverStart = nil
+            if started { refreshCatalog(force: true) }
+            return started
+        }
+        serverStart = task
+        return task
     }
 
     /// Keeps the selection on a model that exists. Only a live catalog is trusted to drop one.
@@ -613,6 +661,13 @@ final class ChatStore: ObservableObject {
             defer { if !Task.isCancelled { sendTask = nil } }
             guard !Task.isCancelled else { return }
             do {
+                if let start = startT3IfNeeded() {
+                    startingT3 = true
+                    let started = await start.value
+                    startingT3 = false
+                    guard !Task.isCancelled else { return }
+                    guard started else { throw T3ServerError.didNotStart }
+                }
                 let referenced = ContextReference.contextIds(in: submission.text)
                 let outgoing = submission.files.map { $0.outgoing(inline: referenced.contains($0.contextId)) }
                 let expectation: RunExpectation
@@ -656,7 +711,7 @@ final class ChatStore: ObservableObject {
                 guard !Task.isCancelled else { return }
                 if let index = messages.firstIndex(where: { $0.id == submission.id }) { messages[index].delivery = nil }
                 // A lost response after dispatch could mean the message was delivered.
-                if case T3ServerError.notRunning = error {
+                if (error as? T3ServerError)?.isOffline == true {
                     pollTask?.cancel()
                     pollTask = nil
                     failedSends[submission.id] = submission
