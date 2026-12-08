@@ -140,6 +140,7 @@ Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`,
 | `t3qc hotkey ctrl+space` | Set it. Takes effect at once, no restart |
 | `t3qc hotkey --ask` | Choose it from a list |
 | `t3qc toggle` | Show or hide the bar (starts the app if it isn't running) |
+| `t3qc login` | Show whether the app opens at login. `t3qc login on` / `off` changes it |
 | `t3qc doctor` | Check that T3 Code is installed and recent enough |
 | `t3qc update` | Install the latest release |
 | `t3qc uninstall` | Remove the app and the command |
@@ -158,18 +159,24 @@ The installer:
 3. Installs the app into `~/Applications` and the `t3qc` command into a folder on your PATH.
 4. On a first install, asks which shortcut should open the bar. It marks the ones it knows
    are taken (a macOS shortcut such as Spotlight's, or ⌥Space while Raycast or ChatGPT runs).
-5. Launches the app. A menu bar icon appears and the bar opens once so you can see it's
-   running. Turn on **Launch at Login** from the icon's menu.
+5. On a first install, asks whether the app should open at login, so the shortcut works
+   after a restart. Change it later with `t3qc login on` / `off` or **Launch at Login** in
+   the menu bar icon's menu.
+6. Launches the app. A menu bar icon appears and the bar opens once so you can see it's
+   running.
 
 You need macOS 14 or later and [T3 Code](https://t3.codes) 0.1.13 or later, opened at least
 once (it installs the `~/.t3/bin/t3` command the bar talks to). Apple Silicon and Intel both
 work.
 
+T3 Code doesn't have to be open. When its server isn't running, opening the bar starts
+T3 Code in the background, and a message you send waits for it ("Starting T3 Code").
+
 If the shortcut does nothing, another app already owns it and macOS doesn't report the
 clash. Pick another with `t3qc hotkey --ask`, or from the menu bar icon → **Shortcut**.
 
-For a scripted install, set `T3QC_HOTKEY=ctrl+space` to choose the shortcut without being
-asked. The other options are listed at the top of [`install.sh`](../install.sh).
+For a scripted install, set `T3QC_HOTKEY=ctrl+space` to choose the shortcut and
+`T3QC_LOGIN=1` (or `0`) to choose about login without being asked. The other options are listed at the top of [`install.sh`](../install.sh).
 
 The app isn't signed with an Apple developer certificate. The install script avoids the
 Gatekeeper warning because files fetched with `curl` aren't quarantined; if you download

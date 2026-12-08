@@ -427,7 +427,7 @@ struct QuickChatView: View {
         Group {
             switch store.phase {
             case .sending:
-                ShimmerText(text: "Sending")
+                ShimmerText(text: store.startingT3 ? "Starting T3 Code" : "Sending")
             case .working:
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     ShimmerText(text: workingText(now: context.date))

@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/SimonKaran13/t3-quickchat/main/install.sh | sh
 #
 # It checks that T3 Code is installed and recent enough, and on a first install asks which
-# shortcut should open the bar. Run it again to update. To remove the app:
+# shortcut should open the bar and whether to open it at login. Run it again to update. To remove the app:
 #
 #   curl -fsSL https://raw.githubusercontent.com/SimonKaran13/t3-quickchat/main/install.sh | sh -s -- --uninstall
 #
@@ -14,6 +14,7 @@
 #
 # Environment:
 #   T3QC_HOTKEY       set this shortcut without asking (for example ctrl+space)
+#   T3QC_LOGIN        1 to open the app at login, 0 not to, without asking
 #   T3QC_VERSION      install this release (for example 0.2.0) instead of the latest
 #   T3QC_INSTALL_DIR  install the app here instead of ~/Applications
 #   T3QC_BIN_DIR      put the t3qc command here instead of a folder on your PATH
@@ -136,6 +137,7 @@ main() {
   [ "$(uname -s)" = "Darwin" ] || fail "T3 Quick Chat is a macOS app."
 
   if [ "$uninstall" = 1 ]; then
+    "$APP/Contents/MacOS/$PROCESS" cli login off >/dev/null 2>&1 || true
     pkill -x "$PROCESS" 2>/dev/null || true
     rm -rf "$APP"
     remove_launchers
@@ -218,6 +220,23 @@ main() {
       "$cli" cli hotkey --ask < /dev/tty || true
     fi
     shortcut="$("$cli" cli hotkey --show 2>/dev/null || echo "$shortcut")"
+    # Releases before `t3qc login` existed can't set this, so ask the binary first.
+    if "$cli" cli help 2>/dev/null | grep -q '^  login '; then
+      case "${T3QC_LOGIN:-}" in
+        1|on|yes) "$cli" cli login on || true ;;
+        0|off|no) "$cli" cli login off || true ;;
+        *)
+          if [ "$INTERACTIVE" = 1 ] && [ "$first_install" = 1 ]; then
+            say ""
+            if confirm "Open T3 Quick Chat when you log in, so the shortcut always works? [Y/n]" y; then
+              "$cli" cli login on || true
+            else
+              say "Skipped. Turn it on later with: t3qc login on"
+            fi
+          fi
+          ;;
+      esac
+    fi
   fi
 
   open "$APP"

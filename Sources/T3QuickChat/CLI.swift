@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import Foundation
+import ServiceManagement
 
 /// The `t3qc` command. It is the app's own binary started with `cli` as its first argument,
 /// so it shares the app's config, shortcut parser and updater.
@@ -24,6 +25,7 @@ enum CLI {
     private static let commands: [Command] = [
         Command(name: "hotkey", usage: "hotkey [shortcut]", summary: "Show the shortcut that opens the bar, or set it (t3qc hotkey ctrl+space)", run: hotkey),
         Command(name: "toggle", usage: "toggle", summary: "Show or hide the bar", run: toggle),
+        Command(name: "login", usage: "login [on|off]", summary: "Show whether the app opens at login, or turn that on or off", run: login),
         Command(name: "doctor", usage: "doctor", summary: "Check that T3 Code is installed and recent enough", run: doctor),
         Command(name: "update", usage: "update", summary: "Install the latest release", run: update),
         Command(name: "uninstall", usage: "uninstall", summary: "Remove the app and this command", run: uninstall),
@@ -230,6 +232,40 @@ enum CLI {
         return open.terminationStatus
     }
 
+    // MARK: login
+
+    private static func login(_ arguments: [String]) -> Int32 {
+        let service = SMAppService.mainApp
+        guard let argument = arguments.first else {
+            print("Open at login: \(service.status == .enabled ? "on" : "off")")
+            return 0
+        }
+        guard ["on", "off"].contains(argument) else {
+            printError("Use `t3qc login on` or `t3qc login off`.")
+            return 2
+        }
+        guard Bundle.main.bundleIdentifier != nil else {
+            printError("This only works from the installed app.")
+            return 1
+        }
+        do {
+            if argument == "on" {
+                if service.status != .enabled { try service.register() }
+            } else if service.status == .enabled {
+                try service.unregister()
+            }
+        } catch {
+            printError("Couldn't change Open at Login: \(error.localizedDescription)")
+            return 1
+        }
+        if service.status == .requiresApproval {
+            print("Allow T3 Quick Chat in System Settings → General → Login Items to finish.")
+        } else {
+            print("T3 Quick Chat \(argument == "on" ? "opens" : "no longer opens") at login.")
+        }
+        return 0
+    }
+
     // MARK: doctor
 
     /// Checks the parts of T3 Code the bar depends on. Returns 1 when it can't work.
@@ -272,24 +308,16 @@ enum CLI {
         }
         pass("Has the commands the bar uses")
 
-        if serverIsRunning() {
+        if T3App.serverIsRunning {
             pass("T3 Code is running")
         } else {
-            print("  - T3 Code isn't running. Open it before you use the bar.")
+            print("  - T3 Code isn't running. The bar starts it when you open it.")
         }
         return 0
     }
 
     private static func pass(_ text: String) { print("  ✓ \(text)") }
     private static func fail(_ text: String) { print("  ✗ \(text)") }
-
-    private static func serverIsRunning() -> Bool {
-        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".t3/userdata/server-runtime.json")
-        guard let data = try? Data(contentsOf: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let pid = json["pid"] as? Int else { return false }
-        return kill(pid_t(pid), 0) == 0 || errno == EPERM
-    }
 
     /// Runs a command and returns what it printed, or nil if it couldn't run or took over 10s.
     private static func output(of path: String, _ arguments: [String]) -> String? {

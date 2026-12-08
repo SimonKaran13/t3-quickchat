@@ -408,13 +408,23 @@ struct T3Catalog: Equatable {
 
 enum T3ServerError: LocalizedError {
     case notRunning
+    case didNotStart
     case auth(String)
     case rpc(String)
     case timeout
 
+    /// The server wasn't there, so nothing was sent and the message can be sent again.
+    var isOffline: Bool {
+        switch self {
+        case .notRunning, .didNotStart: return true
+        default: return false
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .notRunning: return "T3 Code isn't running."
+        case .didNotStart: return "T3 Code isn't running, and it didn't start. Open it, then send again."
         case let .auth(message): return "Couldn't sign in to T3 Code: \(message)"
         case let .rpc(message): return message
         case .timeout: return "T3 Code didn't answer in time."
