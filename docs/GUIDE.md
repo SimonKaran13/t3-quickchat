@@ -216,6 +216,13 @@ git clone https://github.com/SimonKaran13/t3-quickchat && cd t3-quickchat
 
 Needs the Xcode command line tools. For development, run `swift run`.
 
+The tests open windows and drive real scroll views, so run them in a logged-in session. They
+use Swift Testing, which needs Xcode's toolchain:
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
+```
+
 ## How it works
 
 - `GlobalHotKey.swift`: Carbon `RegisterEventHotKey`, so no Accessibility permission is needed.
@@ -224,6 +231,9 @@ Needs the Xcode command line tools. For development, run `swift run`.
   The window is a fixed transparent canvas, so the bar's show, hide and grow animations are
   SwiftUI springs (`Motion` in `ChatStore.swift`) and the window never resizes.
 - `QuickChatView.swift`: the bar, chips, transcript and model picker.
+- `TranscriptFollowing.swift`: keeps the transcript at its last line while you follow it. It
+  jumps instead of animating, because an AppKit scroll animation interrupted as it starts never
+  stops and pins the transcript in place.
 - `ProviderLogo.swift`: the provider logos.
 - `T3Client.swift`: runs the `t3` CLI with prompts on stdin and parses its JSON output. It
   reads threads (`t3 thread show`), and starts one only when the bar has no model list to pick from.

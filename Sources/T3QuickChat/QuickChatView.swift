@@ -272,7 +272,7 @@ struct QuickChatView: View {
                         .transition(.opacity.combined(with: .offset(y: 8)))
                     }
                     statusRow
-                    Color.clear.frame(height: 1).id("bottom")
+                    Color.clear.frame(height: 1).id(TranscriptFollowing.bottomID)
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 8)
@@ -288,18 +288,14 @@ struct QuickChatView: View {
             }
             .coordinateSpace(.named(Self.transcriptSpace))
             .scrollIndicators(.automatic)
-            .onChange(of: store.messages) { old, new in
-                // Your own message always brings the transcript back down.
-                if new.count > old.count, new.last?.role == "user" { followsTranscript = true }
-                guard followsTranscript else { return }
-                withAnimation(Motion.layout) { proxy.scrollTo("bottom", anchor: .bottom) }
-            }
-            .onChange(of: store.phase) { _, _ in
-                if followsTranscript { proxy.scrollTo("bottom", anchor: .bottom) }
-            }
-            .onChange(of: visibleQueueHeight) { _, _ in
-                if followsTranscript && !store.modelPickerOpen { proxy.scrollTo("bottom", anchor: .bottom) }
-            }
+            .modifier(TranscriptFollowing(
+                proxy: proxy,
+                messages: store.messages,
+                phase: store.phase,
+                queueHeight: visibleQueueHeight,
+                pickerOpen: store.modelPickerOpen,
+                follows: $followsTranscript
+            ))
         }
     }
 

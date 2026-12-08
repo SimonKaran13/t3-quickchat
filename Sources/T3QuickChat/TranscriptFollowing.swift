@@ -1,0 +1,43 @@
+import SwiftUI
+
+/// Keeps the transcript at its last line while the reader follows it: new lines, a change of
+/// run status and a growing queue bring it down. `follows` is turned off by scrolling up.
+///
+/// It jumps rather than animates. An animated scroll runs on AppKit's scroll animation, and when
+/// a non-animated scroll of the same view lands while that animation is starting (the end of a
+/// turn changes the lines and the run status in one pass), AppKit loses track of it: it never
+/// stops, puts the transcript back at its old position every frame so the reader can't scroll,
+/// and keeps using CPU until the app quits.
+struct TranscriptFollowing: ViewModifier {
+    /// The id of the marker after the last line.
+    static let bottomID = "bottom"
+
+    let proxy: ScrollViewProxy
+    let messages: [T3Message]
+    let phase: ChatStore.Phase
+    let queueHeight: CGFloat
+    let pickerOpen: Bool
+    @Binding var follows: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: messages) { old, new in
+                // Your own message always brings the transcript back down.
+                if new.count > old.count, new.last?.role == "user" { follows = true }
+                if follows { scrollToBottom() }
+            }
+            .onChange(of: phase) { _, _ in
+                if follows { scrollToBottom() }
+            }
+            .onChange(of: queueHeight) { _, _ in
+                if follows && !pickerOpen { scrollToBottom() }
+            }
+    }
+
+    /// The store changes the lines inside `withAnimation`, so the scroll would inherit it.
+    private func scrollToBottom() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+    }
+}
