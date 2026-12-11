@@ -201,7 +201,8 @@ private struct TranscriptFixture: View {
                 proxy: proxy,
                 messages: model.messages,
                 phase: model.phase,
-                queueHeight: 0,
+                queue: [],
+                notice: nil,
                 pickerOpen: false,
                 follows: $follows
             ))

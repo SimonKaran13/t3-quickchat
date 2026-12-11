@@ -637,7 +637,7 @@ final class ChatStore: ObservableObject {
             attachmentNotice = nil
             let images = submission.files.filter(\.isImage)
             if !images.isEmpty { sentAttachments[submission.id] = images }
-            messages.append(T3Message(id: submission.id, role: "user", text: submission.text, runId: nil))
+            messages.append(T3Message(id: submission.id, role: "user", text: submission.text, runId: nil, date: Date()))
         }
         send(submission)
     }
@@ -1098,7 +1098,10 @@ final class ChatStore: ObservableObject {
             cliMessageIDs[message.id] = id
             usedIDs.insert(id)
             let prior = queueHistory[id] ?? messages.first { $0.id == id }?.delivery
-            return T3Message(id: id, role: message.role, text: message.text, runId: message.runId, delivery: delivery(for: serverRow, previous: prior))
+            // Without the server's date, a message is dated when it was first seen with this text.
+            let date = serverRow?.date ?? previous?.date ?? pending?.date ?? Date()
+            return T3Message(id: id, role: message.role, text: message.text, runId: message.runId,
+                             delivery: delivery(for: serverRow, previous: prior), date: date)
         }
     }
 

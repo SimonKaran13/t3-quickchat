@@ -649,6 +649,11 @@ actor T3Server {
         let canSteer: Bool
     }
 
+    private static func parseDate(_ text: String) -> Date? {
+        let withFraction = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        return (try? withFraction.parse(text)) ?? (try? Date.ISO8601FormatStyle().parse(text))
+    }
+
     /// The CLI's transcript omits message IDs, delivery intents and queue state.
     func threadTimeline(threadId: String) async throws -> ThreadTimeline {
         let value = try await call("orchestration.getThreadProjection", payload: ["threadId": threadId])
@@ -682,7 +687,12 @@ actor T3Server {
             case "queued_turn": delivery = .wasQueued
             default: delivery = nil
             }
-            return T3Message(id: id, role: role, text: text, runId: runID, delivery: delivery)
+            // T3 Code dates a user message by when it was sent and an assistant message by its last update.
+            let dates = role == "user"
+                ? [bodiesByID[id]?["createdAt"], item["startedAt"], item["updatedAt"]]
+                : [bodiesByID[id]?["updatedAt"], item["completedAt"], item["updatedAt"]]
+            let date = dates.lazy.compactMap { ($0 as? String).flatMap(Self.parseDate) }.first
+            return T3Message(id: id, role: role, text: text, runId: runID, delivery: delivery, date: date)
         }
         let active = runs.filter { ["preparing", "starting", "running", "waiting"].contains($0["status"] as? String ?? "") }
             .max { ($0["ordinal"] as? Int ?? 0) < ($1["ordinal"] as? Int ?? 0) }

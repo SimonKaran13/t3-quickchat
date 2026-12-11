@@ -23,7 +23,7 @@ struct CommandMenu: View {
         VStack(spacing: 0) {
             if items.isEmpty {
                 Text(emptyText)
-                    .font(.system(size: 12.5))
+                    .font(Theme.ui(size: 12.5))
                     .foregroundStyle(Theme.tertiary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
@@ -49,15 +49,10 @@ struct CommandMenu: View {
             }
         }
         .frame(width: QuickChatView.cardWidth)
-        .background(Theme.card)
+        .background(Theme.popover)
         .clipShape(shape)
-        .overlay(
-            shape.strokeBorder(
-                LinearGradient(colors: [.white.opacity(0.13), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom),
-                lineWidth: 1
-            )
-        )
-        .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
+        .overlay(shape.strokeBorder(Theme.hairline, lineWidth: 1))
+        .shadow(color: .black.opacity(Theme.isDark ? 0.3 : 0.12), radius: 12, y: 6)
     }
 }
 
@@ -69,26 +64,25 @@ private struct CommandRow: View {
     private var symbol: String {
         switch item.kind {
         case .model: return "cpu"
-        case .clear: return "arrow.counterclockwise"
+        case .clear: return "rotate-ccw"
         case .providerCommand: return "terminal"
-        case .skill: return "wand.and.stars"
-        case let .path(_, isDirectory): return isDirectory ? "folder" : "doc"
+        case .skill: return "wand-sparkles"
+        case let .path(_, isDirectory): return isDirectory ? "folder" : "file"
         }
     }
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: symbol)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.secondary)
-                .frame(width: 18)
+            LucideIcon(symbol, size: 14 * Theme.scale)
+                .foregroundStyle(Theme.icon)
+                .frame(width: 18 * Theme.scale)
             Text(item.label)
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(Theme.text)
+                .font(Theme.ui(size: 13.5, weight: .medium))
+                .foregroundStyle(highlighted ? Theme.selectedText : Theme.text)
                 .lineLimit(1)
                 .layoutPriority(1)
             Text(item.detail)
-                .font(.system(size: 12.5))
+                .font(Theme.ui(size: 12.5))
                 .foregroundStyle(Theme.tertiary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -96,7 +90,7 @@ private struct CommandRow: View {
         }
         .padding(.horizontal, 9)
         .frame(height: height)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(highlighted ? Theme.hover.opacity(1.3) : .clear))
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(highlighted ? Theme.hover : .clear))
         .contentShape(Rectangle())
         .animation(Motion.quick, value: highlighted)
     }

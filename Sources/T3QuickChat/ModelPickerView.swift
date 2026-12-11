@@ -62,12 +62,11 @@ struct ModelPicker: View {
     private let rowHeight: CGFloat = 32
 
     private enum Palette {
-        static let background = Theme.card
-        static let border = Color.white.opacity(0.07)
-        static let hover = Color.white.opacity(0.09)
-        static let primary = Color(red: 0.36, green: 0.5, blue: 0.98)
-        static let star = Color(red: 0.96, green: 0.62, blue: 0.04)
-        static let new = Color(red: 0.38, green: 0.65, blue: 0.98)
+        static var background: Color { Theme.card }
+        static var border: Color { Theme.hairline }
+        static var hover: Color { Theme.hover }
+        static var star: Color { Theme.warning }
+        static var new: Color { Theme.accent }
     }
 
     // MARK: Rows
@@ -201,8 +200,7 @@ struct ModelPicker: View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 4) {
                 railButton(tab: .favorites, help: "Favorites", enabled: true) {
-                    Image(systemName: "star.fill")
-                        .font(.system(size: 16))
+                    LucideIcon("star", size: 18, filled: true)
                         .foregroundStyle(Theme.text)
                 }
                 Rectangle().fill(Palette.border).frame(height: 1)
@@ -235,12 +233,11 @@ struct ModelPicker: View {
     private var listColumn: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12, weight: .medium))
+                LucideIcon("search", size: 14 * Theme.scale)
                     .foregroundStyle(Theme.tertiary)
                 TextField("", text: $query, prompt: Text("Search models...").foregroundStyle(Theme.tertiary))
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13.5))
+                    .font(Theme.ui(size: 13.5))
                     .foregroundStyle(Theme.text)
                     .focused($searchFocused)
                     .onKeyPress(phases: [.down, .repeat], action: handleKey)
@@ -259,7 +256,7 @@ struct ModelPicker: View {
                         }
                         if rows.isEmpty {
                             Text(tab == .favorites && !isSearching ? "No favorites yet" : "No models found")
-                                .font(.system(size: 13))
+                                .font(Theme.ui(size: 13))
                                 .foregroundStyle(Theme.tertiary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.top, 22)
@@ -298,7 +295,7 @@ struct ModelPicker: View {
             )
         case let .legacyToggle(instanceId, expanded):
             Text(expanded ? "Show less" : "Show more")
-                .font(.system(size: 13.5))
+                .font(Theme.ui(size: 13.5))
                 .foregroundStyle(isHighlighted ? Theme.text : Theme.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 8)
@@ -321,11 +318,11 @@ struct ModelPicker: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(heading)
-                    .font(.system(size: 13.5))
+                    .font(Theme.ui(size: 13.5))
                     .foregroundStyle(Theme.secondary)
                 Spacer(minLength: 0)
                 Text(model?.triggerName ?? "")
-                    .font(.system(size: 11.5))
+                    .font(Theme.ui(size: 11.5))
                     .foregroundStyle(Theme.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -338,7 +335,7 @@ struct ModelPicker: View {
                 VStack(alignment: .leading, spacing: 2) {
                     if rows.isEmpty {
                         Text("No effort levels")
-                            .font(.system(size: 13.5))
+                            .font(Theme.ui(size: 13.5))
                             .foregroundStyle(Theme.secondary)
                             .padding(.horizontal, 8)
                             .frame(height: rowHeight)
@@ -385,8 +382,7 @@ struct ModelPicker: View {
                     } label: {
                         HStack(spacing: 6) {
                             optionText(label: descriptor.label, value: descriptor.choices.first { $0.id == current }?.label ?? "")
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9.5, weight: .semibold))
+                            LucideIcon("chevron-right", size: 12 * Theme.scale, lineWidth: 2.5)
                                 .foregroundStyle(Theme.secondary)
                         }
                         .padding(.horizontal, 8)
@@ -421,17 +417,16 @@ struct ModelPicker: View {
     private func levelRow(label: String, selected: Bool, isDefault: Bool) -> some View {
         HStack(spacing: 8) {
             Text(label)
-                .font(.system(size: 13.5))
+                .font(Theme.ui(size: 13.5))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
             Spacer(minLength: 0)
             if selected {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .semibold))
+                LucideIcon("check", size: 14 * Theme.scale, lineWidth: 2.5)
                     .foregroundStyle(Theme.text)
             } else if isDefault {
                 Text("Default")
-                    .font(.system(size: 11.5))
+                    .font(Theme.ui(size: 11.5))
                     .foregroundStyle(Theme.tertiary)
             }
         }
@@ -442,11 +437,11 @@ struct ModelPicker: View {
     private func optionText(label: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label)
-                .font(.system(size: 11.5))
+                .font(Theme.ui(size: 11.5))
                 .foregroundStyle(Theme.secondary)
                 .lineLimit(1)
             Text(value)
-                .font(.system(size: 13.5))
+                .font(Theme.ui(size: 13.5))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
         }
@@ -485,7 +480,7 @@ struct ModelPicker: View {
                         if let ultracode = model.ultracode {
                             let on = store.value(of: ultracode, for: model) == .bool(true)
                             SegmentGroup {
-                                Segment(label: ultracode.label, symbol: "point.3.connected.trianglepath.dotted", checked: on) {
+                                Segment(label: ultracode.label, symbol: "workflow", checked: on) {
                                     store.setOption(ultracode, to: .bool(!on))
                                 }
                             }
@@ -494,8 +489,8 @@ struct ModelPicker: View {
                     Spacer(minLength: 0)
                     if let notice {
                         Text(notice)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(store.pickerNotice == nil ? Theme.tertiary : Color.orange.opacity(0.9))
+                            .font(Theme.ui(size: 11.5))
+                            .foregroundStyle(store.pickerNotice == nil ? Theme.tertiary : Theme.warningText)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
@@ -672,11 +667,11 @@ private struct RailButton<Label: View>: View {
         Button(action: action) {
             label()
                 .frame(width: 36, height: 36)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(hovering && enabled ? 0.1 : 0)))
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hovering && enabled ? Theme.hover : .clear))
                 .overlay(alignment: .trailing) {
                     if selected {
                         Capsule()
-                            .fill(Color(red: 0.36, green: 0.5, blue: 0.98))
+                            .fill(Theme.accent)
                             .frame(width: 3, height: 20)
                             .matchedGeometryEffect(id: "rail-indicator", in: namespace)
                     }
@@ -711,25 +706,24 @@ private struct ModelRow: View {
         HStack(spacing: 8) {
             ProviderIcon(provider: model.driver, size: 16)
             Text(model.displayName)
-                .font(.system(size: 13.5))
+                .font(Theme.ui(size: 13.5))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
                 .truncationMode(.tail)
             if selected {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .semibold))
+                LucideIcon("check", size: 14 * Theme.scale, lineWidth: 2.5)
                     .foregroundStyle(Theme.secondary)
             }
             if let subProvider = model.subProvider {
                 Text(subProvider)
-                    .font(.system(size: 11.5))
+                    .font(Theme.ui(size: 11.5))
                     .foregroundStyle(Theme.tertiary)
                     .lineLimit(1)
                     .layoutPriority(-1)
             }
             if model.isNew {
                 Text("NEW")
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(Theme.ui(size: 8.5, weight: .bold))
                     .tracking(0.4)
                     .foregroundStyle(newColor)
                     .padding(.horizontal, 3)
@@ -739,8 +733,7 @@ private struct ModelRow: View {
             }
             Spacer(minLength: 4)
             Button(action: onToggleFavorite) {
-                Image(systemName: favorite ? "star.fill" : "star")
-                    .font(.system(size: 11))
+                LucideIcon("star", size: 13 * Theme.scale, filled: favorite)
                     .foregroundStyle(favorite ? starColor : Theme.secondary)
                     .frame(width: 22, height: 22)
                     .contentShape(Rectangle())
@@ -750,11 +743,11 @@ private struct ModelRow: View {
             .help(favorite ? "Remove from favorites" : "Add to favorites")
             if let jump {
                 Text(jump)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(Theme.ui(size: 10.5, weight: .medium))
                     .foregroundStyle(Theme.secondary)
                     .padding(.horizontal, 4)
                     .frame(height: 18)
-                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.white.opacity(0.07)))
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Theme.muted))
             }
         }
         .padding(.leading, 8)
@@ -777,7 +770,7 @@ private struct SegmentGroup<Content: View>: View {
     var body: some View {
         HStack(spacing: 0, content: content)
             .padding(2)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.045)))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.muted))
     }
 }
 
@@ -792,16 +785,14 @@ private struct Segment: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                if bolts > 0 { SpeedBolt(ultra: bolts > 1) }
-                if let symbol {
-                    Image(systemName: symbol).font(.system(size: 9.5, weight: .medium))
-                }
-                Text(label).font(.system(size: 11.5))
+                if bolts > 0 { SpeedBolt(ultra: bolts > 1, size: 12 * Theme.scale) }
+                if let symbol { LucideIcon(symbol, size: 12 * Theme.scale) }
+                Text(label).font(Theme.ui(size: 11.5))
             }
             .foregroundStyle(checked || hovering ? Theme.text : Theme.secondary)
             .padding(.horizontal, 8)
             .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(checked ? 0.1 : 0)))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(checked ? Theme.selected : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -818,58 +809,23 @@ struct SpeedBolt: View {
     var size: CGFloat = 12
 
     var body: some View {
-        let unit = size / 24 // lucide draws on a 24pt grid with 2pt strokes
         if ultra {
+            let unit = size / 24 // lucide draws on a 24pt grid with 2pt strokes
+            let bolt = LucideShape(name: "zap")
             ZStack(alignment: .topLeading) {
-                ZapShape()
-                    .stroke(style: StrokeStyle(lineWidth: 2 * unit, lineCap: .round, lineJoin: .round))
+                bolt.stroke(style: StrokeStyle(lineWidth: Theme.iconStroke * unit, lineCap: .round, lineJoin: .round))
                     .frame(width: size, height: size)
                     .offset(x: size / 4)
-                ZapShape()
-                    .stroke(style: StrokeStyle(lineWidth: 4 * unit, lineCap: .round, lineJoin: .round))
+                bolt.stroke(style: StrokeStyle(lineWidth: 4 * unit, lineCap: .round, lineJoin: .round))
                     .frame(width: size, height: size)
                     .blendMode(.destinationOut)
-                ZapShape()
-                    .fill()
+                bolt.fill()
                     .frame(width: size, height: size)
             }
             .frame(width: size * 1.25, height: size, alignment: .topLeading)
             .compositingGroup()
         } else {
-            ZStack {
-                ZapShape().fill()
-                ZapShape().stroke(style: StrokeStyle(lineWidth: 2 * unit, lineCap: .round, lineJoin: .round))
-            }
-            .frame(width: size, height: size)
+            LucideIcon("zap", size: size, filled: true)
         }
-    }
-}
-
-/// Lucide's `zap` icon, the bolt T3 Code uses, scaled from its 24pt grid.
-struct ZapShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let s = min(rect.width, rect.height) / 24
-        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * s, y: rect.minY + y * s) }
-        var path = Path()
-        path.move(to: p(4, 14))
-        path.addCurve(to: p(3.0945, 13.4317), control1: p(3.6137, 14.0013), control2: p(3.2613, 13.7801))
-        path.addCurve(to: p(3.22, 12.37), control1: p(2.9278, 13.0832), control2: p(2.9767, 12.67))
-        path.addLine(to: p(13.12, 2.17))
-        path.addCurve(to: p(13.7337, 2.0565), control1: p(13.273, 1.9935), control2: p(13.5278, 1.9463))
-        path.addCurve(to: p(13.98, 2.63), control1: p(13.9397, 2.1667), control2: p(14.0419, 2.4048))
-        path.addLine(to: p(12.06, 8.65))
-        path.addCurve(to: p(12.1761, 9.5714), control1: p(11.9451, 8.9576), control2: p(11.9885, 9.302))
-        path.addCurve(to: p(13, 10), control1: p(12.3637, 9.8409), control2: p(12.6717, 10.0011))
-        path.addLine(to: p(20, 10))
-        path.addCurve(to: p(20.9055, 10.5683), control1: p(20.3863, 9.9987), control2: p(20.7387, 10.2199))
-        path.addCurve(to: p(20.78, 11.63), control1: p(21.0722, 10.9168), control2: p(21.0233, 11.33))
-        path.addLine(to: p(10.88, 21.83))
-        path.addCurve(to: p(10.2663, 21.9435), control1: p(10.727, 22.0065), control2: p(10.4722, 22.0537))
-        path.addCurve(to: p(10.02, 21.37), control1: p(10.0603, 21.8333), control2: p(9.9581, 21.5952))
-        path.addLine(to: p(11.94, 15.35))
-        path.addCurve(to: p(11.8239, 14.4286), control1: p(12.0549, 15.0424), control2: p(12.0115, 14.698))
-        path.addCurve(to: p(11, 14), control1: p(11.6363, 14.1591), control2: p(11.3283, 13.9989))
-        path.closeSubpath()
-        return path
     }
 }
