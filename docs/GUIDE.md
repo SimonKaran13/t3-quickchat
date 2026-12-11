@@ -23,8 +23,8 @@ bar), which lists every project in T3 Code, and for git projects the branch and 
 where the branch becomes the worktree's base).
 
 While a run is active, the send button uses your T3 Code follow-up setting. Hold **⌘** to switch
-its icon and click to use the opposite action. Queued messages appear above the composer until T3 Code
-sends them. The message bubble then shows **Sent from queue** or **Steered from queue**.
+its icon and click to use the opposite action. Queued messages appear as dashed bubbles at the end
+of the chat. When T3 Code sends one, its bubble shows **Sent from queue** or **Steered from queue**.
 **Send now** steers the selected queued message or starts it if the thread is idle.
 **⌘⇧Return** sends the first queued message when that key isn't sending the draft.
 Click the pencil to edit a queued message in the composer, or press **⌥↑** for the last one.
@@ -108,6 +108,10 @@ When an agent stops to ask a
 question or request approval, the bar links you to T3 Code to answer.
 
 ## Configure
+
+The bar looks like T3 Code: it takes T3 Code's theme, light or dark appearance, contrast,
+glass opacity, fonts and font sizes, and its lucide icons. Change them in T3 Code's settings
+and the bar follows right away. A theme's CSS is followed for its fonts and icon stroke width.
 
 Menu bar icon → **Edit Config…** opens `~/.config/t3-quickchat/config.json`, then
 **Reload Config**:
@@ -235,6 +239,15 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
   jumps instead of animating, because an AppKit scroll animation interrupted as it starts never
   stops and pins the transcript in place.
 - `ProviderLogo.swift`: the provider logos.
+- `T3Style.swift`: T3 Code's look. It reads the theme (`defaultTheme` in
+  `~/.t3/userdata/settings.json`, then `themes/<id>.json` or a built-in theme), and contrast,
+  glass opacity and fonts from `client-settings.json`, and reloads when they or the macOS
+  appearance change. `Theme` names the colors and fonts the views use, mapped to T3 Code's theme
+  roles the way its own composer uses them, with its contrast formula applied.
+- `LucideIcon.swift`: draws lucide icons, T3 Code's icon set, from their SVG path data.
+- `T3StyleData.swift`: T3 Code's built-in palettes and the icon paths, generated from the
+  installed T3 Code by `node scripts/extract-t3-style.mjs`. Run it again after a T3 Code update
+  changes them, or to add an icon to its list.
 - `T3Client.swift`: runs the `t3` CLI with prompts on stdin and parses its JSON output. It
   reads threads (`t3 thread show`), and starts one only when the bar has no model list to pick from.
 - `T3Server.swift`: reads the model catalog and favorites from the server over the WebSocket

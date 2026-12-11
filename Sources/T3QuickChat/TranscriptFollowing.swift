@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Keeps the transcript at its last line while the reader follows it: new lines, a change of
-/// run status and a growing queue bring it down. `follows` is turned off by scrolling up.
+/// run status, a change to the queue or a queue notice bring it down. `follows` is turned off by scrolling up.
 ///
 /// It jumps rather than animates. An animated scroll runs on AppKit's scroll animation, and when
 /// a non-animated scroll of the same view lands while that animation is starting (the end of a
@@ -15,7 +15,10 @@ struct TranscriptFollowing: ViewModifier {
     let proxy: ScrollViewProxy
     let messages: [T3Message]
     let phase: ChatStore.Phase
-    let queueHeight: CGFloat
+    /// The queued messages, shown after the run status.
+    let queue: [T3Message]
+    /// A note about a queue action that failed, shown after the queue.
+    let notice: String?
     let pickerOpen: Bool
     @Binding var follows: Bool
 
@@ -29,8 +32,16 @@ struct TranscriptFollowing: ViewModifier {
             .onChange(of: phase) { _, _ in
                 if follows { scrollToBottom() }
             }
-            .onChange(of: queueHeight) { _, _ in
-                if follows && !pickerOpen { scrollToBottom() }
+            // Queueing a message is like sending one: it brings the transcript back down.
+            .onChange(of: queue) { _, _ in
+                guard !pickerOpen else { return }
+                follows = true
+                scrollToBottom()
+            }
+            .onChange(of: notice) { _, notice in
+                guard notice != nil, !pickerOpen else { return }
+                follows = true
+                scrollToBottom()
             }
     }
 

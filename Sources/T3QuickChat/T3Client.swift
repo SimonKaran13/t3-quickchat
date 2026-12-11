@@ -24,6 +24,9 @@ struct T3Message: Identifiable, Equatable {
     let text: String
     let runId: String?
     var delivery: Delivery? = nil
+    /// When T3 Code dates the message: a user message when it was sent, an assistant message
+    /// when it last changed. Nil until known.
+    var date: Date? = nil
 }
 
 struct T3ThreadSnapshot {

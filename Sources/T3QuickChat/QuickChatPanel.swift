@@ -25,11 +25,20 @@ final class QuickChatPanel: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false // the SwiftUI content draws its own shadows
-        appearance = NSAppearance(named: .darkAqua)
         hidesOnDeactivate = false
         isMovableByWindowBackground = false
         isReleasedWhenClosed = false
         animationBehavior = .none // SwiftUI animates the content instead
+        followThemeAppearance()
+    }
+
+    /// Menus and scrollers take the light or dark look of T3 Code's theme.
+    private func followThemeAppearance() {
+        withObservationTracking {
+            appearance = NSAppearance(named: Theme.isDark ? .darkAqua : .aqua)
+        } onChange: { [weak self] in
+            DispatchQueue.main.async { self?.followThemeAppearance() }
+        }
     }
 
     override var canBecomeKey: Bool { true }

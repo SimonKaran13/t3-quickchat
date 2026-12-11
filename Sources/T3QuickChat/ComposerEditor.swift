@@ -54,15 +54,15 @@ final class ChipAttachment: NSTextAttachment {
     let markup: String
 
     convenience init(_ attachment: ComposerAttachment) {
-        self.init(markup: attachment.markup, title: attachment.name, symbol: attachment.isImage ? "photo" : "doc.text", thumbnail: attachment.thumbnail)
+        self.init(markup: attachment.markup, title: attachment.name, symbol: attachment.isImage ? "image" : "file-text", thumbnail: attachment.thumbnail)
     }
 
     convenience init(mention path: String, isDirectory: Bool) {
-        self.init(markup: ComposerMarkup.fileLink(path: path), title: (path as NSString).lastPathComponent, symbol: isDirectory ? "folder" : "doc")
+        self.init(markup: ComposerMarkup.fileLink(path: path), title: (path as NSString).lastPathComponent, symbol: isDirectory ? "folder" : "file")
     }
 
     convenience init(skill name: String, displayName: String) {
-        self.init(markup: ComposerMarkup.skill(name: name), title: displayName, symbol: "wand.and.stars")
+        self.init(markup: ComposerMarkup.skill(name: name), title: displayName, symbol: "wand-sparkles")
     }
 
     init(markup: String, title: String, symbol: String, thumbnail: NSImage? = nil) {
@@ -77,17 +77,18 @@ final class ChipAttachment: NSTextAttachment {
     required init?(coder: NSCoder) { fatalError("not coded") }
 
     private static func render(name: String, thumbnail: NSImage?, symbol: String) -> NSImage {
-        let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        let font = Theme.nsUI(size: 12.5, weight: .medium)
         let shown = name.count > 30 ? "\(name.prefix(16))…\(name.suffix(11))" : name
-        let text = NSAttributedString(string: shown, attributes: [.font: font, .foregroundColor: NSColor(white: 1, alpha: 0.92)])
+        let text = NSAttributedString(string: shown, attributes: [.font: font, .foregroundColor: Theme.nsColor("text")])
         let textSize = text.size()
-        let iconSide: CGFloat = 13
-        let size = NSSize(width: ceil(7 + iconSide + 5 + textSize.width + 8), height: 21)
+        let iconSide = (13 * Theme.scale).rounded()
+        let size = NSSize(width: ceil(7 + iconSide + 5 + textSize.width + 8), height: max(21, ceil(textSize.height + 5)))
+        let fill = Theme.nsColor("secondary"), stroke = Theme.nsColor("border"), iconColor = Theme.nsColor("iconMuted")
         return NSImage(size: size, flipped: false) { rect in
             let body = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
-            NSColor(white: 1, alpha: 0.1).setFill()
+            fill.setFill()
             body.fill()
-            NSColor(white: 1, alpha: 0.13).setStroke()
+            stroke.setStroke()
             body.lineWidth = 1
             body.stroke()
 
@@ -99,28 +100,24 @@ final class ChipAttachment: NSTextAttachment {
                 let source = NSRect(x: (thumbnail.size.width - side) / 2, y: (thumbnail.size.height - side) / 2, width: side, height: side)
                 thumbnail.draw(in: iconRect, from: source, operation: .sourceOver, fraction: 1)
                 NSGraphicsContext.restoreGraphicsState()
-            } else if let icon = tinted(symbol: symbol, side: iconSide) {
-                icon.draw(in: iconRect)
+            } else if let context = NSGraphicsContext.current?.cgContext {
+                // Lucide draws on a 24pt grid with y down; this context has y up.
+                context.saveGState()
+                context.translateBy(x: iconRect.minX, y: iconRect.maxY)
+                context.scaleBy(x: iconSide / 24, y: -iconSide / 24)
+                context.addPath(LucideShape.unitPath(symbol).cgPath)
+                context.setStrokeColor(iconColor.cgColor)
+                context.setLineWidth(Theme.iconStroke)
+                context.setLineCap(.round)
+                context.setLineJoin(.round)
+                context.strokePath()
+                context.restoreGState()
             }
             text.draw(at: NSPoint(x: iconRect.maxX + 5, y: (rect.height - textSize.height) / 2))
             return true
         }
     }
 
-    private static func tinted(symbol name: String, side: CGFloat) -> NSImage? {
-        let configuration = NSImage.SymbolConfiguration(pointSize: side - 2, weight: .regular)
-        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else { return nil }
-        return NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
-            let fitted = NSRect(
-                x: (rect.width - symbol.size.width) / 2, y: (rect.height - symbol.size.height) / 2,
-                width: symbol.size.width, height: symbol.size.height
-            )
-            symbol.draw(in: fitted)
-            NSColor(white: 1, alpha: 0.6).set()
-            rect.fill(using: .sourceAtop)
-            return true
-        }
-    }
 }
 
 /// The composer's text view: Return sends, files and images dropped on it land where they're
@@ -227,8 +224,11 @@ struct ComposerEditor: NSViewRepresentable {
     var onDragTargeted: (Bool) -> Void
     var onDropped: () -> Void
     @Binding var height: CGFloat
+    /// `Theme.revision` when the parent drew; a change restyles the text.
+    var styleRevision = Theme.revision
 
-    static let font = NSFont.systemFont(ofSize: 15)
+    /// T3 Code's prompt font.
+    static var font: NSFont { Theme.nsPrompt }
     static var lineHeight: CGFloat { ceil(NSLayoutManager().defaultLineHeight(for: font)) }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -258,7 +258,7 @@ struct ComposerEditor: NSViewRepresentable {
         textView.autoresizingMask = [.width]
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
-        textView.insertionPointColor = NSColor(red: 0.36, green: 0.5, blue: 0.98, alpha: 1)
+        textView.insertionPointColor = Theme.nsColor("focus")
         textView.typingAttributes = Coordinator.baseAttributes
         scroll.documentView = textView
 
@@ -268,6 +268,7 @@ struct ComposerEditor: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.restyleIfNeeded()
         context.coordinator.syncFromStore()
     }
 
@@ -282,7 +283,19 @@ struct ComposerEditor: NSViewRepresentable {
         static var baseAttributes: [NSAttributedString.Key: Any] {
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = 2
-            return [.font: ComposerEditor.font, .foregroundColor: NSColor(white: 1, alpha: 0.92), .paragraphStyle: paragraph]
+            return [.font: ComposerEditor.font, .foregroundColor: Theme.nsColor("text"), .paragraphStyle: paragraph]
+        }
+
+        private var appliedStyle: Int?
+
+        /// After T3 Code's theme or fonts change, rebuilds the text and its chips in the new style.
+        func restyleIfNeeded() {
+            guard let textView, appliedStyle != parent.styleRevision else { return }
+            let first = appliedStyle == nil
+            appliedStyle = parent.styleRevision
+            textView.insertionPointColor = Theme.nsColor("focus")
+            textView.typingAttributes = Self.baseAttributes
+            if !first { shown = "\u{0}" } // makes syncFromStore rebuild from the draft
         }
 
         init(_ parent: ComposerEditor) { self.parent = parent }
@@ -351,7 +364,7 @@ struct ComposerEditor: NSViewRepresentable {
                     } else if parent.store.editingQueuedMessageID != nil {
                         let markup = (draft as NSString).substring(with: range)
                         replacement = chip(ChipAttachment(markup: markup, title: match.label,
-                                                          symbol: match.kind == "image" ? "photo" : "doc.text"))
+                                                          symbol: match.kind == "image" ? "image" : "file-text"))
                     } else {
                         // An attachment that's gone leaves its name as plain text.
                         replacement = NSAttributedString(string: match.label, attributes: Self.baseAttributes)
@@ -575,8 +588,8 @@ enum ReferenceText {
             case let .skill(name): label = "$\(name)"
             }
             var tag = AttributedString(" \(label) ")
-            tag.backgroundColor = Color.white.opacity(0.1)
-            tag.font = .system(size: 12.5, weight: .medium)
+            tag.backgroundColor = Theme.input
+            tag.font = Theme.ui(size: 12.5, weight: .medium)
             result += tag
             cursor = NSMaxRange(range)
         }
