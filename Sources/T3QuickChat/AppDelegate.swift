@@ -320,7 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Accessory apps show no menu bar, but text fields still need the Edit menu's key
     /// equivalents for copy, paste, undo and select all.
-    private static func makeMainMenu() -> NSMenu {
+    static func makeMainMenu(paste: Selector = #selector(AppDelegate.pasteIntoBar(_:))) -> NSMenu {
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
@@ -337,7 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(.separator())
         edit.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
         edit.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
-        edit.addItem(NSMenuItem(title: "Paste", action: #selector(AppDelegate.pasteIntoBar(_:)), keyEquivalent: "v"))
+        edit.addItem(NSMenuItem(title: "Paste", action: paste, keyEquivalent: "v"))
         edit.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
         editItem.submenu = edit
         main.addItem(editItem)

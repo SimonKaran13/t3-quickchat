@@ -1,0 +1,371 @@
+/// T3 doesn't expose an embed route. Keep the nightly-specific layout hooks here.
+/// The app still owns the live editor, timeline, dialogs, asset frames and routing.
+enum WebChatPage {
+    static let script = #"""
+    (() => {
+      const style = document.createElement('style');
+      style.textContent = `
+        body:has([data-chat-column]) [data-sidebar-control],
+        [data-chat-column] > header { display: none !important }
+        [data-chat-column] { --chat-header-height: 0px !important }
+        [data-chat-composer-overlay] .chat-composer-lane { padding-inline: 12px !important }
+
+        [data-chat-composer-surface], [data-chat-composer-body] { cursor: grab }
+        [data-chat-composer-surface] [contenteditable] { cursor: text }
+
+        /* The transparent part of the window gives T3's portals room to position
+           themselves. Keep both the viewport and the trigger stationary. */
+        html:has([data-chat-column]), body:has([data-chat-column]),
+        [data-quick-draft] [data-slot="sidebar-inset"] > .bg-background,
+        [data-quick-draft] [data-workspace-area="conversation"],
+        [data-quick-draft] [data-slot="sidebar-inset"] {
+          background: transparent !important;
+        }
+        /* Translucent popups otherwise show the controls and desktop through their text. */
+        [data-quick-draft] .dropdown-glass { background: var(--card) !important }
+        /* Place the outer portal instantly. Animate only its contents, so a
+           collision flip never sweeps a menu through the editor. */
+        [data-quick-side] {
+          transform: none !important;
+          transition: none !important;
+          inset: auto !important;
+          left: var(--quick-left) !important;
+          --available-height: var(--quick-room) !important;
+          max-height: var(--quick-room) !important;
+        }
+        [data-quick-side="above"] { bottom: var(--quick-offset) !important }
+        [data-quick-side="below"] { top: var(--quick-offset) !important }
+        [data-quick-side] > .dropdown-glass {
+          max-height: var(--quick-room);
+          transform-origin: var(--quick-origin);
+        }
+        [data-quick-side] [data-slot="popover-popup"] {
+          inset: 0 auto auto 0 !important;
+          position: relative !important;
+        }
+        /* Reserve the branch list's space while T3 loads the local refs. */
+        [data-quick-refs] [data-slot="combobox-popup"] {
+          min-height: min(16.5rem, calc(var(--quick-room) - 2px));
+        }
+        @media (prefers-reduced-motion: no-preference) {
+          :is([data-slot="menu-popup"], [data-slot="popover-popup"],
+              [data-slot="combobox-positioner"] > .dropdown-glass) {
+            transition: opacity 95ms ease-out, scale 125ms cubic-bezier(.2,.8,.2,1) !important;
+          }
+          :is([data-slot="menu-popup"], [data-slot="popover-popup"]):is([data-starting-style], [data-ending-style]),
+          [data-slot="combobox-positioner"] > .dropdown-glass:has([data-slot="combobox-popup"]:is([data-starting-style], [data-ending-style])) {
+            opacity: 0;
+            scale: .98;
+          }
+          /* Base UI waits for the popup itself before unmounting its shell. */
+          [data-slot="combobox-popup"] { transition: opacity 85ms ease-out !important }
+          [data-slot="combobox-popup"][data-ending-style] { opacity: 0 }
+        }
+        [data-quick-draft] [data-chat-composer-overlay] {
+          justify-content: flex-start;
+          padding: 0 0 8px;
+          --quick-surface: var(--card);
+          --quick-shadow: 0 2px 6px #0002, 0 6px 20px #0002;
+        }
+        /* Shrink the spacer in the same layout pass as the growing editor.
+           Leave room above it for the project chip, even on a small screen. */
+        [data-quick-draft] [data-chat-composer-overlay]::before {
+          content: "";
+          flex: 0 1 var(--quick-top, 420px);
+          min-height: 52px;
+        }
+        [data-quick-draft] .chat-composer-lane {
+          flex: none;
+          margin-top: 0;
+          padding-inline: clamp(16px, (100vw - 560px) / 2, 50px) !important;
+        }
+        [data-quick-draft] [data-slot="composer-host"] {
+          background: var(--quick-surface);
+          border-radius: 18px;
+          box-shadow: var(--quick-shadow), 0 0 0 1px #8883;
+        }
+        [data-quick-draft] [data-slot="composer-host"]::before,
+        [data-quick-draft] [data-slot="composer-host"]::after,
+        [data-quick-draft] [data-chat-composer-main-surface]::after {
+          display: none;
+        }
+        [data-quick-draft] [data-chat-composer-body] { padding-block: 12px 9px }
+        [data-quick-draft] [data-testid="composer-editor"] {
+          min-height: 30px;
+          max-height: min(13rem, 100vh - 180px);
+        }
+        [data-quick-draft] [data-chat-composer-body] .text-placeholder {
+          color: var(--foreground);
+          opacity: .8;
+        }
+        [data-quick-draft] [data-chat-composer-surface] > :last-child { padding-bottom: 6px }
+        [data-quick-draft] [data-chat-composer-surface] button[type="submit"] {
+          width: 26px;
+          height: 26px;
+          transition-property: background-color, color, scale;
+        }
+
+        /* Reuse the real buttons, including T3's focus, search and keyboard handlers. */
+        [data-quick-draft] [data-chat-composer-stack] > :has([data-draft-project-trigger]) {
+          padding-inline: 14px;
+          pointer-events: none;
+        }
+        [data-quick-draft] [data-chat-composer-stack] > :has([data-draft-project-trigger]) > div {
+          padding-bottom: 8px;
+        }
+        [data-quick-draft] [data-chat-composer-stack] h1:not(:has([data-draft-project-trigger])),
+        [data-quick-draft] h1:has([data-draft-project-trigger]) > span:first-child { display: none }
+        [data-quick-draft] :is(h1, p):has([data-draft-project-trigger]) {
+          margin: 0;
+          height: 24px;
+          align-items: flex-end;
+          justify-content: flex-end;
+        }
+        [data-quick-draft] :is([data-draft-project-trigger], [data-slot="composer-context-strip"] button) {
+          height: 24px;
+          border-radius: 7px;
+          padding: 0 10px;
+          gap: 5px;
+          border: 0;
+          background: var(--quick-surface);
+          color: var(--foreground);
+          font-size: 13px;
+          font-weight: 500;
+          line-height: 1;
+          box-shadow: 0 1px 5px #0003, 0 0 0 1px #8883;
+          pointer-events: auto;
+          transition: none;
+        }
+        [data-quick-draft] :is([data-draft-project-trigger], [data-slot="composer-context-strip"] button):is(:hover, [aria-expanded="true"]) {
+          background: color-mix(in srgb, var(--quick-surface), var(--foreground) 12%);
+          text-decoration: none;
+        }
+        [data-quick-draft] [data-draft-project-trigger] {
+          max-width: min(320px, 60vw);
+          vertical-align: top;
+        }
+        [data-quick-draft] [data-draft-project-trigger]::before,
+        [data-quick-draft] [data-draft-project-trigger]::after {
+          content: '';
+          flex: none;
+          width: 13px;
+          height: 13px;
+          background: currentColor;
+          mask: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M3 5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z'/%3E%3C/svg%3E");
+        }
+        [data-quick-draft] [data-draft-project-trigger]::after {
+          width: 10px;
+          margin-left: 2px;
+          mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 4 4 4 4-4'/%3E%3C/svg%3E");
+        }
+
+        /* T3 exposes 'start without a project' separately from the picker. */
+        [data-quick-draft] div:has(> div > h1 [data-draft-project-trigger]) {
+          flex-direction: row-reverse;
+          align-items: center;
+          gap: 6px;
+          width: fit-content;
+          margin-right: 0;
+          pointer-events: auto;
+        }
+        [data-quick-draft] div:has(> h1 [data-draft-project-trigger]) { width: auto }
+        [data-quick-draft] div:has(> h1 [data-draft-project-trigger]) + p {
+          width: auto;
+          margin: 0;
+        }
+        [data-quick-draft] div:has(> h1 [data-draft-project-trigger]) + p button {
+          width: 24px;
+          height: 24px;
+          justify-content: center;
+          border-radius: 7px;
+          font-size: 0;
+          background: var(--quick-surface);
+          color: var(--foreground);
+          box-shadow: 0 1px 5px #0003;
+          opacity: 0;
+          transition: none;
+        }
+        [data-quick-draft] div:has(> div > h1 [data-draft-project-trigger]):is(:hover, :focus-within) p button {
+          opacity: 1;
+          transition: opacity 100ms;
+        }
+        [data-quick-draft] div:has(> h1 [data-draft-project-trigger]) + p button::before {
+          content: '';
+          width: 12px;
+          height: 12px;
+          background: linear-gradient(45deg, transparent 45%, currentColor 46% 54%, transparent 55%),
+                      linear-gradient(-45deg, transparent 45%, currentColor 46% 54%, transparent 55%);
+        }
+        [data-quick-draft] [data-slot="composer-context-strip"] {
+          background: transparent;
+          overflow: visible;
+          gap: 6px;
+          padding-inline: 14px;
+          box-shadow: none;
+          backdrop-filter: none;
+        }
+        [data-quick-draft] [data-slot="composer-context-strip"]::before,
+        [data-quick-draft] [data-slot="composer-context-strip"]::after { display: none }
+      `;
+      document.head.append(style);
+      const send = value => window.webkit.messageHandlers.panel.postMessage(value);
+      const editor = () => document.querySelector('[data-testid="composer-editor"]');
+      const popup = () => document.querySelector(
+        '[data-popup-open], [role="dialog"][data-open], [role="menu"][data-open], ' +
+        '[role="listbox"]:not([hidden], [data-closed], [data-closed] *), [data-slot="popover-popup"][data-open], ' +
+        '[data-chat-composer-form] [aria-expanded="true"]'
+      );
+      window.focusComposer = () => {
+        if (!popup()) editor()?.focus({ preventScroll: true });
+      };
+      window.newChat = () => {
+        const button = document.querySelector('[data-chat-column] header button[aria-label^="New thread"]');
+        if (button) button.click();
+        else location.assign('/');
+      };
+      // Only grab unused space. Preserve text selection, files, menus and other
+      // interactive elements, even when they are nested inside the composer.
+      function canDrag(target) {
+        if (!target.closest('[data-chat-column]') || popup()) return false;
+        if (target.closest('button, a, input, select, textarea, label, summary, [draggable="true"], ' +
+                           '[role="button"], [role="slider"], [role="combobox"], [role="link"], ' +
+                           '[role="menuitem"], [role="option"], [role="separator"]')) return false;
+        const field = target.closest('[contenteditable], [role="textbox"]');
+        if (field) return field === editor() && !field.textContent && !field.querySelector('[contenteditable=false]');
+        if (target.closest('[data-chat-composer-surface]')) return true;
+        return !target.closest('p, pre, code, li, table, img, video, canvas, svg') &&
+               !Array.from(target.childNodes).some(n => n.nodeType === Node.TEXT_NODE && n.data.trim());
+      }
+      window.addEventListener('pointerdown', event => {
+        if (!event.isTrusted || event.button !== 0 || event.ctrlKey || !canDrag(event.target)) return;
+        send('drag');
+      }, true);
+
+      const root = document.documentElement;
+      const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+      let previous = '', stack, field, fieldHeight, draftRect, growth, lastHeight;
+      window.positionComposer = top => {
+        root.style.setProperty('--quick-top', top + 'px');
+        if (root.hasAttribute('data-quick-draft')) layoutDraft();
+      };
+
+      // Only move the composer's own menus. T3 still handles focus, keyboard
+      // navigation and submenus.
+      function placeMenu() {
+        const button = stack?.querySelector('button[aria-expanded="true"][aria-controls]');
+        if (!button) return;
+        const menu = document.getElementById(button.getAttribute('aria-controls'));
+        const portal = menu?.closest('[data-slot$="-positioner"]');
+        if (!portal || !portal.offsetWidth) return;
+        const bounds = draftRect ?? stack.getBoundingClientRect();
+        const anchor = button.getBoundingClientRect();
+        const above = bounds.top - 16;
+        const below = innerHeight - bounds.bottom - 16;
+        const project = button.hasAttribute('data-draft-project-trigger');
+        const footer = button.closest('[data-slot="composer-context-strip"]');
+        const up = project ? above >= Math.min(220, below)
+          : footer ? below < Math.min(180, above) : above > below;
+        const room = up ? above : below;
+        if (room < 128) {
+          portal.removeAttribute('data-quick-side');
+          return;
+        }
+        const width = portal.offsetWidth;
+        const align = width >= bounds.width - 16 ? (innerWidth - width) / 2 :
+          anchor.left < innerWidth / 2 ? anchor.left : anchor.right - width;
+        const left = Math.round(Math.max(8, Math.min(innerWidth - width - 8, align)));
+        const offset = up ? innerHeight - bounds.top + 8 : bounds.bottom + 8;
+        portal.style.setProperty('--quick-left', left + 'px');
+        portal.style.setProperty('--quick-offset', offset + 'px');
+        portal.style.setProperty('--quick-room', Math.floor(room) + 'px');
+        portal.style.setProperty('--quick-origin', (anchor.left + anchor.width / 2 - left) + 'px ' + (up ? 'bottom' : 'top'));
+        portal.toggleAttribute('data-quick-refs', !!footer && button.dataset.slot === 'combobox-trigger');
+        portal.dataset.quickSide = up ? 'above' : 'below';
+      }
+
+      function layoutDraft() {
+        if (!stack) return;
+        const height = Math.ceil(stack.getBoundingClientRect().height + 8);
+        const host = stack.querySelector('[data-slot="composer-host"]') || stack;
+        const card = host.getBoundingClientRect();
+        const chip = stack.querySelector('[data-draft-project-trigger]');
+        const strip = stack.querySelector('[data-slot="composer-context-strip"]');
+        draftRect = { width: card.width,
+          top: chip?.getBoundingClientRect().top ?? card.top,
+          bottom: strip?.getBoundingClientRect().bottom ?? card.bottom };
+        placeMenu();
+        if (height !== lastHeight) {
+          lastHeight = height;
+          send({ height });
+        }
+      }
+
+      const resize = new ResizeObserver(entries => {
+        if (!root.hasAttribute('data-quick-draft')) return;
+        for (const entry of entries) {
+          if (entry.target !== field) continue;
+          const height = entry.borderBoxSize[0].blockSize;
+          const wrapper = field.parentElement;
+          if (fieldHeight && height !== fieldHeight && !reduced.matches) {
+            // T3's editor has negative margins. Animate the wrapper's actual
+            // layout height so it doesn't snap back when the animation ends.
+            const current = growth?.playState === 'running' ? wrapper.getBoundingClientRect().height : null;
+            growth?.cancel();
+            const target = wrapper.getBoundingClientRect().height;
+            const from = current ?? target - (height - fieldHeight);
+            growth = wrapper.animate([
+              { height: from + 'px', overflow: 'clip' },
+              { height: target + 'px', overflow: 'clip' }
+            ], { duration: 115, easing: 'cubic-bezier(.2,.8,.2,1)' });
+          }
+          fieldHeight = height;
+        }
+        layoutDraft();
+      });
+      function measure() {
+        const next = document.querySelector('[data-chat-composer-stack]');
+        const input = editor();
+        if (next !== stack || field !== input) {
+          resize.disconnect();
+          growth?.cancel();
+          fieldHeight = undefined;
+          stack = next;
+          field = input;
+          if (stack) resize.observe(stack);
+          if (field) resize.observe(field);
+        }
+        if (!stack) return;
+        const project = stack?.querySelector('[data-draft-project-trigger]');
+        // The optimistic timeline arrives before T3 replaces the draft URL.
+        // Switch on that render to avoid flashing a transparent conversation.
+        const draft = !!project || (location.pathname.startsWith('/draft/') && !document.querySelector('[data-timeline-root]'));
+        const clear = project?.closest('h1')?.parentElement.nextElementSibling?.querySelector('button');
+        if (clear && !clear.title) clear.title = clear.textContent;
+        const ready = !!input;
+        const key = draft + ':' + ready;
+        if (key === previous) {
+          placeMenu();
+          return;
+        }
+        previous = key;
+        const expand = !draft && root.hasAttribute('data-quick-draft') && draftRect;
+        root.toggleAttribute('data-quick-draft', draft);
+        if (expand && !reduced.matches && !document.hidden) {
+          // Keep the entire first message and the new toolbar visible during
+          // the reveal. A growing clip can slice through both on a slow frame.
+          const origin = '50% ' + (draftRect.top + draftRect.bottom) / 2 + 'px';
+          document.body.animate([
+            { transformOrigin: origin, scale: '.965', opacity: .35 },
+            { transformOrigin: origin, scale: '1', opacity: 1 }
+          ], { duration: 145, easing: 'cubic-bezier(.2,.8,.2,1)' });
+        }
+        if (!draft) draftRect = undefined;
+        send({ draft, ready });
+      }
+      new MutationObserver(measure).observe(document.body, {
+        subtree: true, childList: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-controls', 'data-open']
+      });
+      measure();
+    })();
+    """#
+}

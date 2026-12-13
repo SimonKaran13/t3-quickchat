@@ -1,0 +1,509 @@
+import AppKit
+import QuartzCore
+import WebKit
+
+/// Entry point only for the --web bundle. No native chat store, update timer,
+/// login item, config writes or t3qc notification observers in this process.
+@MainActor
+final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    private let config = QuickChatConfig.exists ? QuickChatConfig.load() : .fallback
+    private lazy var session = WebChatSession(cliPath: config.t3Path)
+    private let panel = QuickChatPanel()
+    private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private var hotKey: GlobalHotKey?
+    private var web: WKWebView!
+    private var origin: URL?
+    private var connecting = false
+    private var ready = false
+    // Keep a single viewport for T3's floating menus. Only the composer and chips
+    // draw into it until T3 navigates from the draft to a conversation.
+    private let canvas = NSSize(width: 660, height: 660)
+    private var isDraft = true
+    private var composerTop: CGFloat = 420
+    private var draftHeight: CGFloat = 145
+    private var drag: WebChatDrag?
+    private var dragDisplayLink: CADisplayLink?
+    private var dragDisplayScreen: NSScreen?
+    private var lastMouseSample: CFTimeInterval = 0
+    private var pendingRelease: (time: CFTimeInterval, point: NSPoint)?
+    private var settling: Task<Void, Never>?
+    private var loadTimeout: Task<Void, Never>?
+    private let notice = NSTextField(labelWithString: "Connecting to T3 Code…")
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        NSApp.mainMenu = AppDelegate.makeMainMenu(paste: #selector(NSText.paste(_:)))
+        let shortcut = "option+shift+space"
+        hotKey = GlobalHotKey(shortcut: shortcut) { [weak self] in self?.toggle() }
+        status.button?.image = NSImage(systemSymbolName: "bubble.left.and.bubble.right.fill",
+                                      accessibilityDescription: "T3 Quick Chat Web")
+        status.button?.toolTip = "T3 Quick Chat Web"
+        let menu = NSMenu()
+        let suffix = hotKey == nil ? " (shortcut unavailable)" : "  " + GlobalHotKey.display(shortcut)
+        menu.addItem(withTitle: "Quick Chat Web" + suffix, action: #selector(toggle), keyEquivalent: "")
+        menu.addItem(withTitle: "New Chat", action: #selector(newChat), keyEquivalent: "n")
+        menu.addItem(withTitle: "Open in T3 Code", action: #selector(openThread), keyEquivalent: "o")
+        menu.addItem(withTitle: "Reconnect", action: #selector(connect), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Quick Chat Web", action: #selector(quit), keyEquivalent: "q")
+        for item in menu.items where item.action != nil { item.target = self }
+        status.menu = menu
+
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let scripts = configuration.userContentController
+        scripts.add(self, contentWorld: .defaultClient, name: "panel")
+        scripts.addUserScript(WKUserScript(source: WebChatPage.script, injectionTime: .atDocumentEnd,
+                                           forMainFrameOnly: true, in: .defaultClient))
+        let container = NSView(frame: NSRect(origin: .zero, size: canvas))
+        container.wantsLayer = true
+        container.layer?.cornerRadius = 18
+        container.layer?.masksToBounds = true
+        web = WKWebView(frame: container.bounds, configuration: configuration)
+        web.underPageBackgroundColor = .clear
+        // On macOS, underPageBackgroundColor only covers the overscroll area.
+        if web.responds(to: NSSelectorFromString("_setDrawsBackground:")) {
+            web.setValue(false, forKey: "drawsBackground")
+        }
+        web.autoresizingMask = [.width, .height]
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        container.addSubview(web)
+        notice.alignment = .center
+        notice.maximumNumberOfLines = 3
+        notice.frame = NSRect(x: 60, y: canvas.height / 2 - 30, width: canvas.width - 120, height: 60)
+        notice.autoresizingMask = [.width, .minYMargin, .maxYMargin]
+        notice.drawsBackground = true
+        notice.backgroundColor = .windowBackgroundColor
+        notice.wantsLayer = true
+        notice.layer?.cornerRadius = 12
+        notice.layer?.masksToBounds = true
+        container.addSubview(notice)
+        panel.setContentSize(container.frame.size)
+        panel.contentView = container
+        // Stay floating when focus returns to another app. Only the hotkey and
+        // menu toggle order the panel out.
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            guard let self else { return event }
+            return self.handleMouse(event)
+        }
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.panel.isKeyWindow,
+                  event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command else { return event }
+            switch event.charactersIgnoringModifiers {
+            case "n": self.newChat()
+            case "o": self.openThread()
+            default: return event
+            }
+            return nil
+        }
+        if T3App.serverIsRunning { connect() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        stopDragDisplayLink()
+        let session = session
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            await session.signOut()
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 2)
+    }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    @objc private func toggle() {
+        if panel.isVisible {
+            settling?.cancel()
+            stopDragDisplayLink()
+            drag = nil
+            panel.orderOut(nil)
+        } else {
+            show()
+        }
+    }
+
+    private func show() {
+        if origin == nil && !connecting { connect() }
+        let point = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
+        if let bounds = screen?.visibleFrame.insetBy(dx: 8, dy: 8) {
+            let placement = WebChatPlacement(at: point, in: bounds, canvas: canvas, draft: isDraft)
+            panel.setFrame(placement.frame, display: false)
+            composerTop = placement.top
+        }
+        positionComposer()
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.11
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.contentView?.layer?.add(fade, forKey: "quickChatShow")
+        }
+        panel.makeKeyAndOrderFront(nil)
+        focus()
+    }
+
+    private func positionComposer() {
+        panel.hasShadow = !isDraft
+        if isDraft {
+            web.evaluateJavaScript("window.positionComposer?.(\(composerTop))", in: nil, in: .defaultClient)
+        }
+    }
+
+    private func handleMouse(_ event: NSEvent) -> NSEvent? {
+        switch event.type {
+        case .leftMouseDown:
+            stopDragDisplayLink()
+            drag = nil
+            guard event.window === panel else { return event }
+            settling?.cancel()
+            let option = event.modifierFlags.contains(.option)
+            let start = panel.convertPoint(toScreen: event.locationInWindow)
+            // WebKit will authorize a normal drag only on non-interactive space.
+            let desktop = NSScreen.screens.reduce(NSRect.null) { $0.union($1.visibleFrame) }
+            let scale = max(1, screen(at: start)?.backingScaleFactor ?? panel.backingScaleFactor)
+            let visibleTop = max(52, min(composerTop, panel.frame.height - draftHeight))
+            drag = WebChatDrag(start: start, frame: panel.frame,
+                               composerTop: isDraft ? visibleTop : nil,
+                               option: option, allowed: option, desktop: desktop,
+                               backingScale: scale, draftHeight: draftHeight)
+            return option ? nil : event
+        case .leftMouseDragged:
+            guard drag?.allowed == true, panel.isVisible else { return event }
+            // Only move the native window while tracking. Its transparent margins
+            // can cross screen edges without making T3 lay out the page again.
+            trackFromMouseEvent()
+            return nil
+        case .leftMouseUp:
+            let option = drag?.option == true
+            endDrag(at: event.cgEvent?.unflippedLocation ?? NSEvent.mouseLocation)
+            return option ? nil : event
+        default:
+            return event
+        }
+    }
+
+    private func endDrag(at point: NSPoint) {
+        stopDragDisplayLink()
+        defer { drag = nil }
+        guard drag?.allowed == true, panel.isVisible else { return }
+        trackDrag(at: point)
+        if drag?.moved == true { finishDrag(at: point) }
+    }
+
+    private func authorizeDrag() {
+        guard drag != nil, panel.isVisible else { return }
+        drag?.allowed = true
+        trackFromMouseEvent()
+    }
+
+    private func trackFromMouseEvent() {
+        lastMouseSample = CACurrentMediaTime()
+        let point = NSEvent.mouseLocation
+        trackDrag(at: point)
+        if drag?.moved == true, dragDisplayLink == nil, let target = screen(at: point) {
+            attachDragDisplayLink(to: target)
+        }
+    }
+
+    private func screen(at point: NSPoint) -> NSScreen? {
+        NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? panel.screen ?? NSScreen.main
+    }
+
+    private func attachDragDisplayLink(to targetScreen: NSScreen) {
+        dragDisplayLink?.invalidate()
+        dragDisplayScreen = targetScreen
+        drag?.backingScale = max(1, targetScreen.backingScaleFactor)
+        let link = targetScreen.displayLink(target: self, selector: #selector(dragDisplayLinkTick(_:)))
+        link.preferredFrameRateRange = WebChatDrag.frameRateRange(for: targetScreen.maximumFramesPerSecond)
+        link.add(to: .main, forMode: .common)
+        dragDisplayLink = link
+    }
+
+    private func stopDragDisplayLink() {
+        dragDisplayLink?.invalidate()
+        dragDisplayLink = nil
+        dragDisplayScreen = nil
+        pendingRelease = nil
+    }
+
+    @objc private func dragDisplayLinkTick(_ link: CADisplayLink) {
+        guard link === dragDisplayLink else { return }
+        guard drag?.allowed == true, panel.isVisible else {
+            stopDragDisplayLink()
+            return
+        }
+        let now = CACurrentMediaTime()
+        // Give the real mouse-up event priority. If macOS lost it, settle
+        // where the button was released, even if the pointer has moved on.
+        if let pendingRelease {
+            if now - pendingRelease.time >= 0.05 { endDrag(at: pendingRelease.point) }
+            return
+        }
+        if NSEvent.pressedMouseButtons & 1 == 0 {
+            pendingRelease = (now, NSEvent.mouseLocation)
+            return
+        }
+        let point = NSEvent.mouseLocation
+        if let current = dragDisplayScreen, !current.frame.contains(point),
+           let next = NSScreen.screens.first(where: { $0.frame.contains(point) }),
+           next !== current {
+            attachDragDisplayLink(to: next)
+        }
+        // AppKit normally coalesces mouse events to the display refresh. Let
+        // them drive the window immediately, and fill in gaps when delivery
+        // stalls instead of holding a fresh event for the next display tick.
+        if now - lastMouseSample >= link.duration {
+            trackDrag(at: point)
+        }
+    }
+
+    private func trackDrag(at point: NSPoint) {
+        if let origin = drag?.trackingOrigin(at: point), origin != panel.frame.origin {
+            panel.setFrameOrigin(origin)
+        }
+    }
+
+    private func finishDrag(at point: NSPoint) {
+        guard var finished = drag,
+              let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? panel.screen else { return }
+        finished.backingScale = max(1, screen.backingScaleFactor)
+        guard let next = finished.releasePosition(at: point, in: screen.visibleFrame) else { return }
+        guard let top = next.composerTop, isDraft, top != composerTop else {
+            if panel.frame.origin != next.origin { panel.setFrameOrigin(next.origin) }
+            return
+        }
+
+        // Bring the invisible viewport back on screen so T3 can place menus.
+        // Cover the single asynchronous WebKit layout with the last frame at
+        // its original screen position, avoiding a flash at the old offset.
+        settling = Task { [weak self] in
+            guard let self else { return }
+            let config = WKSnapshotConfiguration()
+            config.afterScreenUpdates = false
+            let image = try? await web.takeSnapshot(configuration: config)
+            guard !Task.isCancelled, panel.isVisible, isDraft else { return }
+            let cover = NSImageView(frame: web.frame.offsetBy(dx: 0, dy: panel.frame.minY - next.origin.y))
+            if let image {
+                cover.image = image
+                panel.contentView?.addSubview(cover)
+                web.alphaValue = 0
+            }
+            defer {
+                web.alphaValue = 1
+                cover.removeFromSuperview()
+            }
+            panel.setFrameOrigin(next.origin)
+            composerTop = top
+            _ = try? await web.callAsyncJavaScript("""
+                window.positionComposer?.(top);
+                if (!document.hidden) await new Promise(resolve => {
+                    // A hidden or occluded WebView can suspend animation frames.
+                    const fallback = setTimeout(resolve, 120);
+                    requestAnimationFrame(() => requestAnimationFrame(() => {
+                        clearTimeout(fallback);
+                        resolve();
+                    }));
+                });
+                """, arguments: ["top": top], in: nil, contentWorld: .defaultClient)
+        }
+    }
+
+    private func focus() {
+        guard panel.isKeyWindow, ready else { return }
+        panel.makeFirstResponder(web)
+        web.evaluateJavaScript("window.focusComposer?.()", in: nil, in: .defaultClient)
+    }
+
+    @objc private func newChat() {
+        if !panel.isVisible { show() }
+        guard ready else {
+            if let origin { load(origin) }
+            return
+        }
+        web.evaluateJavaScript("window.newChat()", in: nil, in: .defaultClient)
+    }
+
+    @objc private func openThread() {
+        let path = web.url?.pathComponents ?? []
+        if path.count == 3, UUID(uuidString: path[1]) != nil, let app = T3App.url(named: config.t3AppName),
+           let url = URL(string: "t3code://threads")?.appendingPathComponent(path[1]).appendingPathComponent(path[2]) {
+            NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            T3App.launch(named: config.t3AppName)
+        }
+    }
+
+    @objc private func connect() {
+        guard !connecting else { return }
+        connecting = true
+        notice.stringValue = "Connecting to T3 Code…"
+        notice.isHidden = false
+        web.isHidden = true
+        ready = false
+        loadTimeout?.cancel()
+        Task {
+            defer { connecting = false }
+            do {
+                guard await T3App.startServer(named: config.t3AppName) else { throw T3ServerError.didNotStart }
+                if web.url != nil { await session.signOut() }
+                let (url, cookie) = try await session.signIn()
+                await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+                origin = url
+                load(url)
+            } catch {
+                failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func load(_ url: URL) {
+        loadTimeout?.cancel()
+        ready = false
+        web.isHidden = false
+        web.load(URLRequest(url: url))
+        loadTimeout = Task {
+            try? await Task.sleep(for: .seconds(20))
+            if !Task.isCancelled && !ready { failed("T3 Code didn't load the composer.") }
+        }
+    }
+
+    private func failed(_ message: String) {
+        loadTimeout?.cancel()
+        origin = nil
+        ready = false
+        web.isHidden = true
+        notice.stringValue = message + "\nReopen the panel to retry."
+        notice.isHidden = false
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let origin,
+              message.frameInfo.securityOrigin.host == origin.host,
+              message.frameInfo.securityOrigin.port == origin.port else { return }
+        if message.body as? String == "drag" {
+            authorizeDrag()
+            return
+        }
+        guard let state = message.body as? [String: Any] else { return }
+        if let height = state["height"] as? CGFloat, height > 0 {
+            draftHeight = height
+            return
+        }
+        guard let draft = state["draft"] as? Bool else { return }
+        let wasReady = ready
+        isDraft = draft
+        ready = state["ready"] as? Bool == true
+        if ready {
+            loadTimeout?.cancel()
+            notice.isHidden = true
+            positionComposer()
+            if !wasReady { focus() }
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        // Leave T3's sandboxed visualization frames alone. Never navigate the panel off the local app.
+        if action.targetFrame?.isMainFrame == false { decisionHandler(.allow); return }
+        guard let url = action.request.url, let origin else { decisionHandler(.cancel); return }
+        if action.targetFrame != nil, url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port {
+            decisionHandler(.allow)
+        } else {
+            if action.navigationType == .linkActivated, ["https", "http"].contains(url.scheme) {
+                NSWorkspace.shared.open(url)
+            }
+            decisionHandler(.cancel)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { failed("Couldn't reach T3 Code.") }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { failed("Couldn't load T3 Code.") }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if let url = webView.url { load(url) } else { connect() }
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let picker = NSOpenPanel()
+        picker.allowsMultipleSelection = parameters.allowsMultipleSelection
+        picker.canChooseDirectories = parameters.allowsDirectories
+        picker.beginSheetModal(for: panel) { result in
+            completionHandler(result == .OK ? picker.urls : nil)
+        }
+    }
+}
+
+struct WebChatPlacement {
+    let frame: NSRect
+    let top: CGFloat
+
+    init(at point: NSPoint, in bounds: NSRect, canvas: NSSize, draft: Bool) {
+        let width = min(canvas.width, bounds.width)
+        let height = min(canvas.height, bounds.height)
+        let x = min(max(bounds.minX, (point.x - width / 2).rounded()), bounds.maxX - width)
+        // Keep the text caret near the pointer, with space for menus on the
+        // longer side of the screen. The conversation uses the same frame.
+        let bottom = point.y - (draft ? height - 442 : 126)
+        let y = min(max(bounds.minY, bottom.rounded()), bounds.maxY - height)
+        frame = NSRect(x: x, y: y, width: width, height: height)
+        top = max(52, min((frame.maxY - point.y - 22).rounded(), height - 145))
+    }
+}
+
+/// Track relative to the original press, then fit the viewport once on release.
+struct WebChatDrag {
+    let start: NSPoint
+    let frame: NSRect
+    let composerTop: CGFloat?
+    let option: Bool
+    var allowed: Bool
+    let desktop: NSRect
+    var backingScale: CGFloat = 1
+    var draftHeight: CGFloat = 145
+
+    private(set) var moved = false
+
+    static func frameRateRange(for maximumFramesPerSecond: Int) -> CAFrameRateRange {
+        let fps = Float(maximumFramesPerSecond > 0 ? maximumFramesPerSecond : 60)
+        return CAFrameRateRange(minimum: fps, maximum: fps, preferred: fps)
+    }
+
+    private func align(_ value: CGFloat) -> CGFloat {
+        backingScale > 1 ? (value * backingScale).rounded() / backingScale : value.rounded()
+    }
+
+    mutating func trackingOrigin(at point: NSPoint) -> NSPoint? {
+        let dx = point.x - start.x, dy = point.y - start.y
+        guard moved || hypot(dx, dy) >= 3 else { return nil }
+        moved = true
+        // Only constrain the visible card. Use the whole desktop during the
+        // gesture so crossing between displays doesn't snap to either edge.
+        let bounds = desktop.insetBy(dx: 8, dy: 8)
+        let above = composerTop.map { max(0, $0 - 52) } ?? 0
+        let below = composerTop.map { max(0, frame.height - $0 - draftHeight) } ?? 0
+        let x = max(bounds.minX, min(align(frame.minX + dx), bounds.maxX - frame.width))
+        let y = max(bounds.minY - below, min(align(frame.minY + dy), bounds.maxY - frame.height + above))
+        return NSPoint(x: x, y: y)
+    }
+
+    func releasePosition(at point: NSPoint, in visible: NSRect) -> (origin: NSPoint, composerTop: CGFloat?)? {
+        let dx = point.x - start.x, dy = point.y - start.y
+        guard moved || hypot(dx, dy) >= 3 else { return nil }
+        let bounds = visible.insetBy(dx: 8, dy: 8)
+        let x = max(bounds.minX, min(align(frame.minX + dx), bounds.maxX - frame.width))
+        let proposedY = align(frame.minY + dy)
+        let y = max(bounds.minY, min(proposedY, bounds.maxY - frame.height))
+        let top = composerTop.map { max(52, min($0 + y - proposedY, frame.height - draftHeight)) }
+        return (NSPoint(x: x, y: y), top)
+    }
+}

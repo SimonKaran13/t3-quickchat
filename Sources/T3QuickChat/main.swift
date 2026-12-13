@@ -6,6 +6,11 @@ if CommandLine.arguments.dropFirst().first == "cli" {
 }
 
 let app = NSApplication.shared
-let delegate = MainActor.assumeIsolated { AppDelegate() }
+let delegate: NSApplicationDelegate = MainActor.assumeIsolated {
+    if Bundle.main.bundleIdentifier == "io.github.simonkaran13.t3quickchat.web" {
+        return WebChatDelegate()
+    }
+    return AppDelegate()
+}
 app.delegate = delegate
 app.run()

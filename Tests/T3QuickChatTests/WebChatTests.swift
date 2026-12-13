@@ -1,0 +1,301 @@
+import Testing
+import WebKit
+@testable import T3QuickChat
+
+struct WebChatTests {
+    @Test func pairingRequiresLocalServerOrigin() throws {
+        for address in ["http://127.0.0.1:3773", "http://localhost:3000", "http://[::1]:4000"] {
+            let url = try #require(URL(string: address))
+            #expect(WebChatSession.isLocal(url))
+        }
+        for address in ["http://127.0.0.1.example.org:3773", "http://example.org:3000",
+                        "http://localhost:3773/path", "http://user@localhost:3773", "file:///tmp/t3"] {
+            let url = try #require(URL(string: address))
+            #expect(!WebChatSession.isLocal(url))
+        }
+    }
+
+    @MainActor
+    private final class Messages: NSObject, WKScriptMessageHandler {
+        var modes: [Bool] = []
+        var hidden = false
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.body as? String == "hide" { hidden = true }
+            if let state = message.body as? [String: Any], state["ready"] as? Bool == true {
+                if let draft = state["draft"] as? Bool { modes.append(draft) }
+            }
+        }
+
+        func waitFor(_ condition: () -> Bool) async throws {
+            for _ in 0..<100 {
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            Issue.record("WebKit failed to report the expected panel state")
+        }
+    }
+
+    @MainActor
+    @Test func pickerKeepsDraftStationaryUntilConversationStarts() async throws {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let messages = Messages()
+        config.userContentController.add(messages, contentWorld: .defaultClient, name: "panel")
+        config.userContentController.addUserScript(WKUserScript(
+            source: WebChatPage.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+        ))
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 660, height: 660), configuration: config)
+        web.loadHTMLString("""
+            <style>body, [data-workspace-area] {background:black} body {margin:0}
+              [data-chat-composer-overlay] {height:100vh; box-sizing:border-box}
+            </style>
+            <div data-chat-column><header>Header</header>
+              <div data-workspace-area="conversation"></div>
+              <div data-chat-composer-overlay style="display:flex;flex-direction:column">
+                <div class="chat-composer-lane">
+                  <div data-chat-composer-stack style="height:130px">
+                    <div style="position:absolute"><button data-draft-project-trigger aria-controls="projects">Project</button></div>
+                    <div data-testid="composer-editor" contenteditable="true"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            """, baseURL: URL(string: "http://localhost/draft/test"))
+        try await messages.waitFor { messages.modes == [true] }
+        let clear = try await web.evaluateJavaScript("""
+            [document.body, document.querySelector('[data-workspace-area]')].every(
+                e => getComputedStyle(e).backgroundColor === 'rgba(0, 0, 0, 0)'
+            ) && document.querySelector('header').offsetHeight === 0
+            """)
+        #expect(clear as? Bool == true)
+        let bounds = "JSON.stringify(document.querySelector('[data-testid=composer-editor]').getBoundingClientRect())"
+        let initial = try await web.evaluateJavaScript(bounds) as? String
+        _ = try await web.evaluateJavaScript("""
+            document.querySelector('button').setAttribute('data-popup-open','');
+            document.body.insertAdjacentHTML('beforeend', '<div role="dialog" data-open></div>');
+            window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))
+            """)
+        let withPicker = try await web.evaluateJavaScript(bounds) as? String
+        #expect(withPicker == initial)
+        #expect(!messages.hidden)
+        _ = try await web.evaluateJavaScript("""
+            document.querySelector('button').removeAttribute('data-popup-open');
+            document.querySelector('[role=dialog]').remove()
+            """)
+        let after = try await web.evaluateJavaScript(bounds) as? String
+        #expect(after == initial)
+        #expect(messages.modes == [true])
+        for (top, side) in [(52, "below"), (510, "above")] {
+            _ = try await web.callAsyncJavaScript("window.positionComposer(top)",
+                arguments: ["top": top], in: nil, contentWorld: .defaultClient)
+            let before = try await web.evaluateJavaScript(bounds) as? String
+            _ = try await web.evaluateJavaScript("""
+                document.querySelector('button').setAttribute('aria-expanded','true');
+                document.body.insertAdjacentHTML('beforeend',
+                    '<div data-slot="combobox-positioner" style="position:absolute;width:288px;height:370px"><div id="projects"></div></div>')
+                """)
+            let placement = try await web.evaluateJavaScript("""
+                (() => {
+                    const portal = document.getElementById('projects').parentElement;
+                    const box = portal.getBoundingClientRect();
+                    return box.top >= 0 && box.bottom <= innerHeight && portal.dataset.quickSide;
+                })()
+                """)
+            #expect(placement as? String == side)
+            let during = try await web.evaluateJavaScript(bounds) as? String
+            #expect(during == before)
+            _ = try await web.evaluateJavaScript("""
+                document.querySelector('button').removeAttribute('aria-expanded');
+                document.getElementById('projects').parentElement.remove()
+                """)
+        }
+        _ = try await web.evaluateJavaScript("""
+            document.querySelector('[data-workspace-area]').dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}));
+            window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))
+            """)
+        #expect(!messages.hidden)
+        _ = try await web.evaluateJavaScript("""
+            document.querySelector('button').remove();
+            document.querySelector('[data-workspace-area]').setAttribute('data-timeline-root', '')
+            """)
+        try await messages.waitFor { messages.modes == [true, false] }
+        let background = try await web.evaluateJavaScript("getComputedStyle(document.querySelector('[data-workspace-area]')).backgroundColor")
+        #expect(background as? String == "rgb(0, 0, 0)")
+        _ = try await web.evaluateJavaScript("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))")
+        #expect(!messages.hidden)
+    }
+
+    @Test func panelFitsAtEveryCornerAndOnSmallDisplays() {
+        let canvas = NSSize(width: 660, height: 660)
+        for bounds in [NSRect(x: -1432, y: -614, width: 1424, height: 2510),
+                       NSRect(x: 2568, y: -45, width: 1496, height: 934),
+                       NSRect(x: 8, y: 8, width: 600, height: 540)] {
+            for x in [bounds.minX, bounds.midX, bounds.maxX] {
+                for y in [bounds.minY, bounds.midY, bounds.maxY] {
+                    let point = NSPoint(x: x, y: y)
+                    for draft in [true, false] {
+                        let placement = WebChatPlacement(at: point, in: bounds, canvas: canvas, draft: draft)
+                        #expect(bounds.contains(placement.frame))
+                        #expect(placement.top >= 52)
+                        #expect(placement.top + 145 <= placement.frame.height)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func multilineDragKeepsTheFooterOnScreen() throws {
+        let screen = NSRect(x: 0, y: 0, width: 1512, height: 950)
+        var drag = WebChatDrag(start: NSPoint(x: 500, y: 500),
+                               frame: NSRect(x: 250, y: 210, width: 660, height: 660),
+                               composerTop: 290, option: false, allowed: true, desktop: screen,
+                               draftHeight: 318)
+        let point = NSPoint(x: 500, y: 4)
+        let tracked = drag.trackingOrigin(at: point)
+        let origin = try #require(tracked)
+        let release = try #require(drag.releasePosition(at: point, in: screen))
+        let top = try #require(release.composerTop)
+        #expect(top + drag.draftHeight == drag.frame.height)
+        #expect(origin.y - 290 == release.origin.y - top)
+    }
+
+    @Test func dragKeepsTheVisibleComposerUnderThePointerAtScreenEdges() throws {
+        let screen = NSRect(x: 0, y: 0, width: 1500, height: 1000)
+        let frame = NSRect(x: 200, y: 200, width: 660, height: 660)
+        let start = NSPoint(x: 450, y: 420)
+        let drag = WebChatDrag(start: start, frame: frame, composerTop: 420, option: false, allowed: true, desktop: screen)
+        #expect(drag.releasePosition(at: NSPoint(x: 451, y: 421), in: screen) == nil)
+        for y in [150, 350, 800, 900] {
+            let target = NSPoint(x: 550, y: y)
+            let result = try #require(drag.releasePosition(at: target, in: screen))
+            let top = try #require(result.composerTop)
+            #expect(result.origin.x == 300)
+            #expect(result.origin.y + frame.height - top == target.y + 20)
+            #expect(screen.contains(NSRect(origin: result.origin, size: frame.size)))
+        }
+    }
+
+    @Test func longDragsStayNativeAndReleaseAtTheSameVisualPosition() throws {
+        let screen = NSRect(x: 0, y: 0, width: 2560, height: 1440)
+        let frame = NSRect(x: 500, y: 320, width: 660, height: 660)
+        let start = NSPoint(x: 720, y: 535)
+        var drag = WebChatDrag(start: start, frame: frame, composerTop: 420,
+                               option: false, allowed: true, desktop: screen)
+        #expect(drag.trackingOrigin(at: start) == nil)
+        for dy in [4, 200, 400, 500, 600, 718, 600, 100, 1, 0, -200, -360] {
+            let point = NSPoint(x: start.x + CGFloat(dy) / 2, y: start.y + CGFloat(dy))
+            let tracked = drag.trackingOrigin(at: point)
+            let origin = try #require(tracked)
+            #expect(origin.y == frame.minY + CGFloat(dy))
+            let release = try #require(drag.releasePosition(at: point, in: screen))
+            let top = try #require(release.composerTop)
+            #expect(release.origin.y - top == origin.y - 420)
+            #expect(release.origin.x == origin.x)
+        }
+    }
+
+    @Test func draggingBetweenDisplaysDoesNotJumpAtTheSeam() throws {
+        let desktop = NSRect(x: -1500, y: 0, width: 3000, height: 1000)
+        var drag = WebChatDrag(start: NSPoint(x: -200, y: 420),
+                               frame: NSRect(x: -530, y: 200, width: 660, height: 660),
+                               composerTop: 420, option: true, allowed: true, desktop: desktop)
+        for x in [-1, 0, 1] {
+            let tracked = drag.trackingOrigin(at: NSPoint(x: x, y: 420))
+            let origin = try #require(tracked)
+            #expect(origin.x == CGFloat(x - 330))
+        }
+    }
+
+    @Test func conversationDragStaysOnScreen() throws {
+        let screen = NSRect(x: -1500, y: 0, width: 1500, height: 1000)
+        let drag = WebChatDrag(start: NSPoint(x: -700, y: 420),
+                               frame: NSRect(x: -850, y: 200, width: 660, height: 660),
+                               composerTop: nil, option: true, allowed: true, desktop: screen)
+        let result = try #require(drag.releasePosition(at: NSPoint(x: -1400, y: 950), in: screen))
+        #expect(result.origin == NSPoint(x: -1492, y: 332))
+        #expect(result.composerTop == nil)
+    }
+
+    @Test(arguments: [0, 48, 60, 120, 144])
+    func displayLinkTargetsNativeRefreshRate(hz: Int) {
+        let range = WebChatDrag.frameRateRange(for: hz)
+        let expected = Float(hz == 0 ? 60 : hz)
+        #expect(range.minimum == expected)
+        #expect(range.maximum == expected)
+        #expect(range.preferred == expected)
+    }
+
+    @Test func retinaBackingScalePreservesHalfPointStepsAndReleaseContinuity() throws {
+        let screen = NSRect(x: 0, y: 0, width: 1512, height: 949)
+        let frame = NSRect(x: 200, y: 200, width: 660, height: 660)
+        let start = NSPoint(x: 500, y: 400)
+        var drag = WebChatDrag(start: start, frame: frame, composerTop: 420,
+                               option: false, allowed: true, desktop: screen, backingScale: 2)
+        // Cross threshold, then move by 0.5pt (1 physical pixel on 2x Retina) per frame.
+        let firstTracked = drag.trackingOrigin(at: NSPoint(x: 500, y: 404))
+        let first = try #require(firstTracked)
+        #expect(first == NSPoint(x: 200, y: 204))
+        var previous = first
+        for step in 1...10 {
+            let dy = 4 + CGFloat(step) * 0.5
+            let point = NSPoint(x: start.x + CGFloat(step) * 0.5, y: start.y + dy)
+            let tracked = drag.trackingOrigin(at: point)
+            let origin = try #require(tracked)
+            #expect(origin.x == previous.x + 0.5)
+            #expect(origin.y == previous.y + 0.5)
+            previous = origin
+        }
+        // Long upward drag onto top edge with half-point alignment still lands visually unchanged.
+        let highPoint = NSPoint(x: 505.5, y: 900.5)
+        let highTracked = drag.trackingOrigin(at: highPoint)
+        let tracked = try #require(highTracked)
+        let release = try #require(drag.releasePosition(at: highPoint, in: screen))
+        let top = try #require(release.composerTop)
+        #expect(release.origin.x == tracked.x)
+        #expect(release.origin.y - top == tracked.y - 420)
+    }
+
+    @Test func highRateLongUpwardDragTracksEveryFramePastTopEdge() throws {
+        let screen = NSRect(x: 0, y: 0, width: 2560, height: 1410)
+        let frame = NSRect(x: 500, y: 320, width: 660, height: 660)
+        let start = NSPoint(x: 720, y: 535)
+        var drag = WebChatDrag(start: start, frame: frame, composerTop: 420,
+                               option: false, allowed: true, desktop: screen, backingScale: 1)
+        var previousY = frame.minY
+        var finalPoint = start
+        var finalOrigin = frame.origin
+        // Simulate 144 frames of a long upward drag (5pt/frame -> 720pt total),
+        // crossing well above screen.maxY with the transparent top margin.
+        for step in 1...144 {
+            let dy = CGFloat(step) * 5
+            let point = NSPoint(x: start.x, y: start.y + dy)
+            let tracked = drag.trackingOrigin(at: point)
+            let origin = try #require(tracked)
+            #expect(origin.y > previousY)
+            previousY = origin.y
+            finalPoint = point
+            finalOrigin = origin
+        }
+        #expect(finalOrigin.y + frame.height > screen.maxY)
+        let release = try #require(drag.releasePosition(at: finalPoint, in: screen))
+        let top = try #require(release.composerTop)
+        #expect(release.origin.y - top == finalOrigin.y - 420)
+        #expect(screen.contains(NSRect(origin: release.origin, size: frame.size)))
+    }
+
+    @Test func switchingBackingScaleAcrossDisplaysStaysContinuous() throws {
+        let desktop = NSRect(x: 0, y: -53, width: 4072, height: 1463)
+        var drag = WebChatDrag(start: NSPoint(x: 2600, y: 400),
+                               frame: NSRect(x: 2270, y: 180, width: 660, height: 660),
+                               composerTop: 420, option: true, allowed: true,
+                               desktop: desktop, backingScale: 2)
+        let retinaTracked = drag.trackingOrigin(at: NSPoint(x: 2560.5, y: 400))
+        let onRetina = try #require(retinaTracked)
+        #expect(onRetina.x == 2230.5)
+        drag.backingScale = 1
+        let externalTracked = drag.trackingOrigin(at: NSPoint(x: 2559, y: 400))
+        let on144Hz = try #require(externalTracked)
+        #expect(on144Hz.x == 2229)
+    }
+}

@@ -287,3 +287,28 @@ git tag v$(cat VERSION) && git push origin main --tags
 
 GitHub Actions builds the universal app and publishes `T3QuickChat.zip` with its checksum,
 which is what `install.sh` downloads. `./scripts/package.sh` makes the same files locally.
+
+## WebKit prototype
+
+Run `./scripts/build-app.sh --web --install` to install **T3 Quick Chat Web**
+in `~/Applications`. It runs alongside the regular app. **⌥⇧Space** toggles the
+web panel. The shortcut in your regular Quick Chat config stays unchanged.
+
+The panel loads the running local T3 Code web client. Click the chip above
+the composer to change projects. Hover over the chip and click **×** to
+start without a project. Checkout, branch and permission controls float
+below the composer when available. T3 chooses the initial project and handles
+messages, attachments, model selection, permissions and visualizations.
+Drag the empty editor, a gap between controls or blank space in the chat
+to move the panel. Hold **⌥** to drag from anywhere, including over text
+and buttons. Regular drags on text still select it.
+
+The web panel stays above other apps when you switch focus. Use **⌥⇧Space**
+again to hide it, even while typing in another app. **Esc** stays available
+for T3 menus. **⌘N** starts a new chat and **⌘O** opens the thread in T3 Code.
+
+The filled speech bubbles in the menu bar offer **Reconnect** and **Quit Quick
+Chat Web**. The browser session and unsent drafts are temporary. Sent threads
+stay in T3 Code. The prototype has no automatic updates or login item.
+A T3 nightly that changes the chat layout may require updating the selectors
+in `WebChatPage.swift`.
