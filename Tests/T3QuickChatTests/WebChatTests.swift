@@ -359,7 +359,7 @@ struct WebChatTests {
 
     @Test(arguments: [0, 48, 60, 120, 144])
     func displayLinkTargetsNativeRefreshRate(hz: Int) {
-        let range = WebChatDrag.frameRateRange(for: hz)
+        let range = QuickChatPanel.frameRateRange(for: hz)
         let expected = Float(hz == 0 ? 60 : hz)
         #expect(range.minimum == expected)
         #expect(range.maximum == expected)

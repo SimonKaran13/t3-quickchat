@@ -28,6 +28,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
     private var pendingRelease: (time: CFTimeInterval, point: NSPoint)?
     private var settling: Task<Void, Never>?
     private var dragCover: NSImageView?
+    private var pendingReveal: UUID?
     private var filePicker: NSOpenPanel?
     private var loadTimeout: Task<Void, Never>?
     private let notice = NSTextField(labelWithString: "Connecting to T3 Code…")
@@ -59,6 +60,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         container.addSubview(notice)
         panel.setContentSize(container.frame.size)
         panel.contentView = container
+        panel.resetEntrance()
         // Stay floating when focus returns to another app. Only the hotkey and
         // menu toggle order the panel out.
         NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
@@ -103,41 +105,73 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
             settling?.cancel()
             stopDragDisplayLink()
             drag = nil
+            if pendingReveal != nil { web.alphaValue = 0 }
+            pendingReveal = nil
             panel.orderOut(nil)
+            panel.resetEntrance()
+            if let dragCover {
+                dragCover.removeFromSuperview()
+                self.dragCover = nil
+                web.alphaValue = 1
+            }
         } else {
             show()
         }
     }
 
-    func show() {
+    func show(at point: NSPoint = NSEvent.mouseLocation) {
         if !connecting && origin.map(session.isCurrent) != true { connect() }
-        let point = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
+        var needsLayout = false
         if let screen {
             let bounds = WebChatPlacement.bounds(in: screen.visibleFrame)
             let placement = WebChatPlacement(at: point, in: bounds, canvas: canvas, draft: isDraft)
+            needsLayout = panel.frame.size != placement.frame.size ||
+                (isDraft && (composerTop != placement.top || composerShift != 0))
             panel.setFrame(placement.frame, display: false)
             composerTop = placement.top
             composerShift = 0
         }
-        positionComposer()
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0
-            fade.toValue = 1
-            fade.duration = 0.11
-            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.contentView?.layer?.add(fade, forKey: "quickChatShow")
-        }
+
+        // Order in immediately so WebKit can paint and accept typing. The
+        // common case (same layout, different screen origin) needs no wait.
+        panel.hasShadow = ready && !isDraft
+        let waitForLayout = ready && (needsLayout || web.alphaValue == 0)
+        if waitForLayout { revealAfterLayout() }
         panel.makeKeyAndOrderFront(nil)
+        if !waitForLayout { animateIn() }
         focus()
     }
 
-    private func positionComposer() {
-        panel.hasShadow = !isDraft
-        if isDraft {
-            web.evaluateJavaScript("window.positionComposer?.(\(composerTop), \(composerShift))", in: nil, in: .defaultClient)
+    private func animateIn() {
+        let size = panel.frame.size
+        let top = max(WebChatPlacement.minimumTop, min(composerTop, size.height - draftHeight))
+        let inset = WebChatPlacement.inset
+        let card = CGRect(x: 0, y: size.height - top - draftHeight + inset,
+                          width: size.width, height: draftHeight + WebChatPlacement.minimumTop - 2 * inset)
+        panel.animateIn(draft: ready && isDraft ? card : nil)
+    }
+
+    private var positionScript: String {
+        "window.positionComposer?.(\(composerTop), \(composerShift))"
+    }
+
+    private func revealAfterLayout() {
+        let id = UUID()
+        pendingReveal = id
+        let reveal: @MainActor @Sendable () -> Void = { [weak self] in
+            guard let self, pendingReveal == id, panel.isVisible else { return }
+            pendingReveal = nil
+            notice.isHidden = true
+            web.alphaValue = 1
+            animateIn()
         }
+        // positionComposer measures the new bounds synchronously. Start the
+        // fade on that acknowledgement instead of waiting for WebKit's first
+        // animation frame, which can be throttled while the window wakes up.
+        web.evaluateJavaScript(positionScript, in: nil, in: .defaultClient) { _ in reveal() }
+        // Never leave an invisible key window if the web process stalls.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { reveal() }
     }
 
     private func handleMouse(_ event: NSEvent) -> NSEvent? {
@@ -207,7 +241,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         dragDisplayScreen = targetScreen
         drag?.backingScale = max(1, targetScreen.backingScaleFactor)
         let link = targetScreen.displayLink(target: self, selector: #selector(dragDisplayLinkTick(_:)))
-        link.preferredFrameRateRange = WebChatDrag.frameRateRange(for: targetScreen.maximumFramesPerSecond)
+        link.preferredFrameRateRange = QuickChatPanel.frameRateRange(for: targetScreen.maximumFramesPerSecond)
         link.add(to: .main, forMode: .common)
         dragDisplayLink = link
     }
@@ -332,15 +366,21 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         }
     }
 
-    @objc func connect() {
-        guard !connecting else { return }
-        connecting = true
+    private func showNotice(_ message: String) {
+        loadTimeout?.cancel()
+        pendingReveal = nil
         origin = nil
-        notice.stringValue = "Connecting to T3 Code…"
+        notice.stringValue = message
         notice.isHidden = false
         web.isHidden = true
         ready = false
-        loadTimeout?.cancel()
+        if panel.isVisible { panel.contentView?.alphaValue = 1 }
+    }
+
+    @objc func connect() {
+        guard !connecting else { return }
+        connecting = true
+        showNotice("Connecting to T3 Code…")
         Task {
             defer { connecting = false }
             do {
@@ -364,6 +404,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
     private func load(_ url: URL) {
         loadTimeout?.cancel()
         ready = false
+        web.alphaValue = 0
         web.isHidden = false
         web.load(URLRequest(url: url))
         loadTimeout = Task {
@@ -373,12 +414,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
     }
 
     private func failed(_ message: String) {
-        loadTimeout?.cancel()
-        origin = nil
-        ready = false
-        web.isHidden = true
-        notice.stringValue = message + "\nReopen the panel to retry."
-        notice.isHidden = false
+        showNotice(message + "\nReopen the panel to retry.")
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -405,9 +441,17 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         ready = state["ready"] as? Bool == true
         if ready {
             loadTimeout?.cancel()
-            notice.isHidden = true
-            positionComposer()
+            panel.hasShadow = !isDraft
             refreshUpdateButton()
+            if !notice.isHidden && panel.isVisible {
+                revealAfterLayout()
+            } else {
+                notice.isHidden = true
+                web.alphaValue = 1
+                if isDraft {
+                    web.evaluateJavaScript(positionScript, in: nil, in: .defaultClient)
+                }
+            }
             if !wasReady { focus() }
         }
     }
@@ -521,11 +565,6 @@ struct WebChatDrag {
     var composerShift: CGFloat = 0
 
     private(set) var moved = false
-
-    static func frameRateRange(for maximumFramesPerSecond: Int) -> CAFrameRateRange {
-        let fps = Float(maximumFramesPerSecond > 0 ? maximumFramesPerSecond : 60)
-        return CAFrameRateRange(minimum: fps, maximum: fps, preferred: fps)
-    }
 
     private func align(_ value: CGFloat) -> CGFloat {
         backingScale > 1 ? (value * backingScale).rounded() / backingScale : value.rounded()
