@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds "T3 Quick Chat.app" into ./build.
-#   --web         build the isolated WebKit prototype alongside the native app
+#   --web         build a separate test copy with its own shortcut
 #   --install     copy it to ~/Applications and (re)launch it
 #   --universal   build for Apple Silicon and Intel (needs Xcode, not just the command line tools)
 set -eu

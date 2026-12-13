@@ -27,7 +27,7 @@ enum CLI {
         Command(name: "toggle", usage: "toggle", summary: "Show or hide the bar", run: toggle),
         Command(name: "login", usage: "login [on|off]", summary: "Show whether the app opens at login, or turn that on or off", run: login),
         Command(name: "doctor", usage: "doctor", summary: "Check that T3 Code is installed and recent enough", run: doctor),
-        Command(name: "update", usage: "update", summary: "Install the latest release", run: update),
+        Command(name: "update", usage: "update [--check]", summary: "Install the latest release, or just check for one", run: update),
         Command(name: "uninstall", usage: "uninstall", summary: "Remove the app and this command", run: uninstall),
         Command(name: "version", usage: "version", summary: "Print the installed version", run: version),
     ]
@@ -219,10 +219,10 @@ enum CLI {
             DistributedNotificationCenter.default().postNotificationName(toggleNotification, object: nil, userInfo: nil, deliverImmediately: true)
             return 0
         }
-        // Not running yet: start it, and it opens the bar by itself the first time.
+        // Not running yet: request a visible panel even on subsequent launches.
         let open = Process()
         open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        open.arguments = [Bundle.main.bundlePath]
+        open.arguments = [Bundle.main.bundlePath, "--args", "--show"]
         do { try open.run() } catch {
             printError(error.localizedDescription)
             return 1
@@ -295,14 +295,11 @@ enum CLI {
         pass("T3 Code \(found)")
 
         // The version alone doesn't prove much across nightly builds, so look for the commands.
-        let thread = output(of: path, ["thread", "--help"]) ?? ""
-        let threadCommands = ["start", "send", "show"].allSatisfy { command in
-            thread.split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix(command + " ") }
-        }
-        let session = output(of: path, ["auth", "session", "issue", "--help"]) ?? ""
-        let scopes = ["orchestration:read", "orchestration:operate", "settings:write", "filesystem:read"].allSatisfy(session.contains)
-        guard threadCommands, scopes else {
-            fail("This T3 Code build is missing \(threadCommands ? "the scoped sessions" : "the `t3 thread` commands") the bar uses.")
+        let pairing = output(of: path, ["auth", "pairing", "create", "--help"]) ?? ""
+        let required = ["--json", "--label", "--ttl", "--scope", "orchestration:read",
+                        "orchestration:operate", "settings:write", "filesystem:read"]
+        guard required.allSatisfy(pairing.contains) else {
+            fail("This T3 Code build lacks the scoped browser pairing command Quick Chat uses.")
             print("  Update T3 Code, then run this again.")
             return 1
         }
@@ -344,7 +341,31 @@ enum CLI {
     // MARK: update, uninstall, version
 
     private static func update(_ arguments: [String]) -> Int32 {
-        replaceWithShell(Updater.installCommand)
+        if arguments == ["--check"] {
+            guard let current = Updater.currentVersion else {
+                printError("Update checks need the installed app.")
+                return 1
+            }
+            Task.detached {
+                do {
+                    if let release = try await Updater.latestRelease(for: .current, current: current) {
+                        print("T3 Quick Chat \(release.tagName) is available (installed \(current)).")
+                    } else {
+                        print("T3 Quick Chat \(current) is up to date.")
+                    }
+                    exit(0)
+                } catch {
+                    printError("Could not check for updates. \(error.localizedDescription)")
+                    exit(1)
+                }
+            }
+            dispatchMain()
+        }
+        guard arguments.isEmpty else {
+            printError("Usage: t3qc update [--check]")
+            return 2
+        }
+        return replaceWithShell(Updater.installCommand)
     }
 
     private static func uninstall(_ arguments: [String]) -> Int32 {
