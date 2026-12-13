@@ -4,7 +4,7 @@ import Combine
 /// Only metadata is fetched on a timer. Both download and restart require
 /// separate user actions, whether initiated from the panel or the menu bar.
 @MainActor
-final class UpdateController: NSObject, ObservableObject {
+final class UpdateController: NSObject, ObservableObject, NSMenuItemValidation {
     enum Action: String {
         case download, downloading, restart
     }
@@ -34,7 +34,7 @@ final class UpdateController: NSObject, ObservableObject {
     func start() {
         guard Updater.currentVersion != nil else { return }
         check(manual: false)
-        let timer = Timer(timeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+        let timer = Timer(fire: Date().addingTimeInterval(6 * 3600), interval: 6 * 3600, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.check(manual: false) }
         }
         timer.tolerance = 60
@@ -44,7 +44,12 @@ final class UpdateController: NSObject, ObservableObject {
 
     func stop() {
         timer?.invalidate()
+        discardCandidate()
+    }
+
+    private func discardCandidate() {
         if let candidate { try? FileManager.default.removeItem(at: candidate.deletingLastPathComponent()) }
+        candidate = nil
     }
 
     private func display(_ action: Action?) {
@@ -52,6 +57,8 @@ final class UpdateController: NSObject, ObservableObject {
         menuItem.title = actionLabel
         onChange?()
     }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { action != .downloading }
 
     @objc private func menuClicked() {
         if action == nil { check(manual: true) } else { performAction() }
@@ -67,7 +74,7 @@ final class UpdateController: NSObject, ObservableObject {
         Task {
             defer { checking = false }
             do {
-                let release = try await Updater.latestRelease()
+                let release = try await Updater.latestRelease(for: .current, current: current)
                 guard action != .downloading, action != .restart else { return }
                 apply(release, current: current, edition: .current)
                 if manual {
@@ -83,8 +90,8 @@ final class UpdateController: NSObject, ObservableObject {
         }
     }
 
-    func apply(_ release: Updater.Release, current: String, edition: Updater.Edition) {
-        version = release.availableVersion(for: edition, current: current)
+    func apply(_ release: Updater.Release?, current: String, edition: Updater.Edition) {
+        version = release?.availableVersion(for: edition, current: current)
         display(version == nil ? nil : .download)
     }
 
@@ -109,12 +116,15 @@ final class UpdateController: NSObject, ObservableObject {
             prompt.informativeText = "Unsent drafts and attachments will be lost. Sent chats stay in T3 Code."
             prompt.addButton(withTitle: "Restart and Update")
             prompt.addButton(withTitle: "Later")
-            NSApp.activate(ignoringOtherApps: true)
-            guard prompt.runModal() == .alertFirstButtonReturn else { return }
+            guard present(prompt) == .alertFirstButtonReturn else { return }
             do {
-                try Updater.install(candidate)
+                try Updater.install(candidate, version: version)
+                self.candidate = nil // The relaunch helper owns the backup now.
                 NSApp.terminate(nil)
             } catch {
+                if error is Updater.RecoveryError { self.candidate = nil }
+                discardCandidate()
+                display(.download)
                 alert("Couldn’t install the update", error.localizedDescription)
             }
         case .downloading, nil:
@@ -126,7 +136,19 @@ final class UpdateController: NSObject, ObservableObject {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
+        _ = present(alert)
+    }
+
+    private func present(_ alert: NSAlert) -> NSApplication.ModalResponse {
+        let previous = NSWorkspace.shared.frontmostApplication
+        let panel = NSApp.keyWindow as? QuickChatPanel
+        let onResign = panel?.onResignKey
+        panel?.onResignKey = nil
         NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        let response = alert.runModal()
+        if previous?.processIdentifier != getpid() { previous?.activate() }
+        if let panel, panel.isVisible { panel.makeKeyAndOrderFront(nil) }
+        panel?.onResignKey = onResign
+        return response
     }
 }

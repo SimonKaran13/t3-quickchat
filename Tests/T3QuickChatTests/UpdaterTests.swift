@@ -33,6 +33,38 @@ struct UpdaterTests {
         #expect(updates.menuItem.title == "Check for Updates…")
     }
 
+    @Test func regularOnlyReleaseDoesNotHideTheLatestWebUpdate() {
+        var beta = release("v0.4.0", .web)
+        beta.prerelease = true
+        let releases = [beta, release("v0.3.2", .regular), release("v0.2.9", .web), release("v0.3.0", .web)]
+        #expect(Updater.newestCompatible(releases, for: .web, current: "0.2.8")?.tagName == "v0.3.0")
+        #expect(Updater.newestCompatible(releases, for: .regular, current: "0.2.8")?.tagName == "v0.3.2")
+        #expect(Updater.newestCompatible(releases, for: .web, current: "0.3.0") == nil)
+    }
+
+    @Test func rejectedLaunchRestoresThePreviousApp() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("Quick Chat " + UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let folder = root.appendingPathComponent("staged")
+        let installed = root.appendingPathComponent("Quick Chat.app")
+        let backup = folder.appendingPathComponent("Quick Chat.app")
+        try files.createDirectory(at: backup, withIntermediateDirectories: true)
+        try files.createDirectory(at: installed, withIntermediateDirectories: true)
+        try Data().write(to: backup.appendingPathComponent("working"))
+        // Simulate Launch Services accepting only the previous app.
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        let script = Updater.relaunchScript.replacingOccurrences(of: "/usr/bin/open", with: "canOpen")
+        process.arguments = ["-c", "canOpen() { test -f \"$1/working\"; }\n" + script,
+                             "relaunch", "invalid-pid", installed.path, backup.path, folder.path]
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        #expect(files.fileExists(atPath: installed.appendingPathComponent("working").path))
+        #expect(!files.fileExists(atPath: folder.path))
+    }
+
     @Test(arguments: [Updater.Edition.regular, .web])
     func archiveIsVerifiedAndStagedBeforeReplacement(edition: Updater.Edition) throws {
         let files = FileManager.default
@@ -47,8 +79,13 @@ struct UpdaterTests {
                     "CFBundleExecutable": edition.executable, "CFBundlePackageType": "APPL"]
         try PropertyListEncoder().encode(info).write(to: contents.appendingPathComponent("Info.plist"))
         let binary = contents.appendingPathComponent("MacOS/" + edition.executable)
-        try Data("fixture".utf8).write(to: binary)
-        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        try files.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: binary)
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", app.path]
+        try sign.run()
+        sign.waitUntilExit()
+        try #require(sign.terminationStatus == 0)
         let zip = root.appendingPathComponent(edition.archive)
         let pack = Process()
         pack.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
@@ -73,5 +110,10 @@ struct UpdaterTests {
         #expect(files.fileExists(atPath: installedInfo.path))
         try Updater.exchange(candidate, with: installed)
         #expect(!files.fileExists(atPath: installedInfo.path))
+        // An update can sit in TemporaryItems between Download and Restart.
+        try files.removeItem(at: candidate.appendingPathComponent("Contents/MacOS/" + edition.executable))
+        #expect(throws: Error.self) {
+            try Updater.validate(candidate, version: "0.3.0", edition: edition)
+        }
     }
 }
