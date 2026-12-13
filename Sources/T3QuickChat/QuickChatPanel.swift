@@ -93,11 +93,12 @@ final class QuickChatController {
     private var layout = QuickChatView.Layout()
     private var refitWork: DispatchWorkItem?
 
-    init(store: ChatStore) {
+    init(store: ChatStore, updates: UpdateController) {
         self.store = store
         let root = QuickChatView(
             store: store,
             viewport: viewport,
+            updates: updates,
             onDismiss: { [weak self] in self?.hide() },
             onLayout: { [weak self] layout in
                 guard let self else { return }

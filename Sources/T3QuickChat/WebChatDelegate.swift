@@ -2,13 +2,14 @@ import AppKit
 import QuartzCore
 import WebKit
 
-/// Entry point only for the --web bundle. No native chat store, update timer,
+/// Entry point only for the --web bundle. No native chat store,
 /// login item, config writes or t3qc notification observers in this process.
 @MainActor
 final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private let config = QuickChatConfig.exists ? QuickChatConfig.load() : .fallback
     private lazy var session = WebChatSession(cliPath: config.t3Path)
     private let panel = QuickChatPanel()
+    private let updates = UpdateController()
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private var hotKey: GlobalHotKey?
     private var web: WKWebView!
@@ -46,9 +47,10 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         menu.addItem(withTitle: "New Chat", action: #selector(newChat), keyEquivalent: "n")
         menu.addItem(withTitle: "Open in T3 Code", action: #selector(openThread), keyEquivalent: "o")
         menu.addItem(withTitle: "Reconnect", action: #selector(connect), keyEquivalent: "")
+        menu.addItem(updates.menuItem)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Quick Chat Web", action: #selector(quit), keyEquivalent: "q")
-        for item in menu.items where item.action != nil { item.target = self }
+        for item in menu.items where item.action != nil && item.target == nil { item.target = self }
         status.menu = menu
 
         let configuration = WKWebViewConfiguration()
@@ -99,10 +101,13 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             }
             return nil
         }
+        updates.onChange = { [weak self] in self?.refreshUpdateButton() }
+        updates.start()
         if T3App.serverIsRunning { connect() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        updates.stop()
         stopDragDisplayLink()
         let session = session
         let done = DispatchSemaphore(value: 0)
@@ -111,6 +116,13 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             done.signal()
         }
         _ = done.wait(timeout: .now() + 2)
+    }
+
+    private func refreshUpdateButton() {
+        guard ready else { return }
+        web.callAsyncJavaScript("window.quickUpdate?.(action, label)",
+            arguments: ["action": updates.action?.rawValue ?? "", "label": updates.actionLabel],
+            in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
@@ -397,6 +409,10 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             authorizeDrag()
             return
         }
+        if message.body as? String == "quickUpdate" {
+            if panel.isVisible { updates.performAction() }
+            return
+        }
         guard let state = message.body as? [String: Any] else { return }
         if let height = state["height"] as? CGFloat, height > 0 {
             draftHeight = height
@@ -410,6 +426,7 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             loadTimeout?.cancel()
             notice.isHidden = true
             positionComposer()
+            refreshUpdateButton()
             if !wasReady { focus() }
         }
     }

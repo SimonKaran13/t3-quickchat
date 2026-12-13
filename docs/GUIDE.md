@@ -189,11 +189,17 @@ System Settings → Privacy & Security.
 
 ### Updates
 
-Updates install themselves. The bar looks for a new release at launch and every six
-hours, and installs it once you aren't using the bar (it's hidden, with no draft and no reply
-on the way), then restarts. Turn that off with **Update Automatically** in the menu bar
-icon's menu; **Check for Updates…**, `t3qc update` or running the install command again
-updates by hand.
+Quick Chat checks GitHub at launch and every six hours. You can also choose
+**Check for Updates…** from the menu bar. When a newer release includes the archive
+and checksum for your edition, a round download button appears beside the composer.
+Hover over it to see the version.
+
+Click the download button to download and verify the app. You can keep chatting while
+the ring spins. Save any unsent drafts and attachments before clicking the restart
+icon with the checkmark.
+Confirm with **Restart and Update** to install, or choose **Later** to keep chatting.
+Quitting without installing discards the download. The regular app can also be
+updated directly with `t3qc update` or the install command.
 
 ### Uninstall
 
@@ -208,8 +214,8 @@ curl -fsSL https://raw.githubusercontent.com/SimonKaran13/t3-quickchat/main/inst
 The bar signs in to your local T3 Code server with a one-hour session that it requests
 through the `t3` command, kept in memory and revoked when you quit. The session may read
 and start threads, save model favorites, and search the files of the selected project
-(for `@` mentions). The only other network request is the update check, which asks GitHub
-for the latest release number.
+(for `@` mentions). Update checks request release metadata from GitHub. Quick Chat
+downloads the app archive and checksum only when you choose to update.
 
 ## Build from source
 
@@ -272,8 +278,9 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
   argument, through a small launcher script the installer writes, so it shares the app's
   config and shortcut parser. It reaches the running app with distributed notifications.
   New commands go in its `commands` list.
-- `Updater.swift`: asks GitHub for the latest release and re-runs `install.sh` to update.
-  The installer's output goes to `/tmp/t3-quickchat-update.log`.
+- `UpdateController.swift` handles release checks, the button and the restart confirmation.
+  `Updater.swift` verifies the archive checksum, bundle identity and version before
+  swapping in the downloaded app on confirmation.
 - `ChatStore.swift`: starts or continues a thread, then polls `t3 thread show` every 0.8s
   until the run settles. Replies arrive a message at a time, not token by token.
 
@@ -287,6 +294,9 @@ git tag v$(cat VERSION) && git push origin main --tags
 
 GitHub Actions builds the universal app and publishes `T3QuickChat.zip` with its checksum,
 which is what `install.sh` downloads. `./scripts/package.sh` makes the same files locally.
+To offer a web prototype update, run `./scripts/package.sh --web` at the tagged commit
+and attach both `build/T3QuickChatWeb.zip` and `build/T3QuickChatWeb.zip.sha256`
+to the same release. The web app ignores releases that lack either file.
 
 ## WebKit prototype
 
@@ -309,6 +319,6 @@ for T3 menus. **⌘N** starts a new chat and **⌘O** opens the thread in T3 Cod
 
 The filled speech bubbles in the menu bar offer **Reconnect** and **Quit Quick
 Chat Web**. The browser session and unsent drafts are temporary. Sent threads
-stay in T3 Code. The prototype has no automatic updates or login item.
+stay in T3 Code. The prototype uses the same manual update controls and has no login item.
 A T3 nightly that changes the chat layout may require updating the selectors
 in `WebChatPage.swift`.

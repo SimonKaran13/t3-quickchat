@@ -19,8 +19,9 @@ curl -fsSL https://raw.githubusercontent.com/SimonKaran13/t3-quickchat/main/inst
 ```
 
 Needs macOS 14+ and [T3 Code](https://t3.codes) 0.1.13+, opened at least once. The installer
-does a checks, then asks which shortcut to use, and starts the app from the menu bar. Updates install
-themselves while the bar is idle.
+checks your setup, asks which shortcut to use, and starts the menu bar app. When a new
+version is available, click the download icon beside the composer. Click the restart
+icon and confirm when you're ready to install it.
 
 Uninstall with `t3qc uninstall`.
 
