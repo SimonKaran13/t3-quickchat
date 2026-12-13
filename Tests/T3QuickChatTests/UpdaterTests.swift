@@ -33,6 +33,24 @@ struct UpdaterTests {
         #expect(updates.menuItem.title == "Check for Updates…")
     }
 
+    @MainActor
+    @Test func transitionKeepsTheInstallerIdentityAndRequiresAClickForTheNextUpdate() {
+        let edition = Updater.Edition.regular
+        #expect(edition.identifier == "io.github.simonkaran13.t3quickchat")
+        #expect(edition.bundle == "T3 Quick Chat.app")
+        #expect(edition.executable == "T3QuickChat")
+        #expect(edition.archive == "T3QuickChat.zip")
+        let transition = release("v0.3.0", edition)
+        #expect(transition.availableVersion(for: edition, current: "0.2.7") == "0.3.0")
+        let controller = UpdateController()
+        controller.apply(transition, current: "0.3.0", edition: edition)
+        #expect(controller.action == nil)
+        controller.apply(release("v0.3.1", edition), current: "0.3.0", edition: edition)
+        #expect(controller.action == .download)
+        #expect(controller.actionLabel == "Download update 0.3.1")
+        #expect(CLI.run(["update", "--unknown"]) == 2)
+    }
+
     @Test func regularOnlyReleaseDoesNotHideTheLatestWebUpdate() {
         var beta = release("v0.4.0", .web)
         beta.prerelease = true

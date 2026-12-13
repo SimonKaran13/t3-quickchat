@@ -2,16 +2,14 @@ import AppKit
 import QuartzCore
 import WebKit
 
-/// Entry point only for the --web bundle. No native chat store,
-/// login item, config writes or t3qc notification observers in this process.
+/// T3's floating web client, shared by the installed app and the isolated test build.
 @MainActor
-final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-    private let config = QuickChatConfig.exists ? QuickChatConfig.load() : .fallback
-    private lazy var session = WebChatSession(cliPath: config.t3Path)
+final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    var config: QuickChatConfig
+    private var session: WebChatSession
+    private var sessionPath: String
     private let panel = QuickChatPanel()
-    private let updates = UpdateController()
-    private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private var hotKey: GlobalHotKey?
+    private let updates: UpdateController
     private var web: WKWebView!
     private var origin: URL?
     private var connecting = false
@@ -33,25 +31,12 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
     private var loadTimeout: Task<Void, Never>?
     private let notice = NSTextField(labelWithString: "Connecting to T3 Code…")
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
-        NSApp.mainMenu = AppDelegate.makeMainMenu(paste: #selector(NSText.paste(_:)))
-        let shortcut = "option+shift+space"
-        hotKey = GlobalHotKey(shortcut: shortcut) { [weak self] in self?.toggle() }
-        status.button?.image = NSImage(systemSymbolName: "bubble.left.and.bubble.right.fill",
-                                      accessibilityDescription: "T3 Quick Chat Web")
-        status.button?.toolTip = "T3 Quick Chat Web"
-        let menu = NSMenu()
-        let suffix = hotKey == nil ? " (shortcut unavailable)" : "  " + GlobalHotKey.display(shortcut)
-        menu.addItem(withTitle: "Quick Chat Web" + suffix, action: #selector(toggle), keyEquivalent: "")
-        menu.addItem(withTitle: "New Chat", action: #selector(newChat), keyEquivalent: "n")
-        menu.addItem(withTitle: "Open in T3 Code", action: #selector(openThread), keyEquivalent: "o")
-        menu.addItem(withTitle: "Reconnect", action: #selector(connect), keyEquivalent: "")
-        menu.addItem(updates.menuItem)
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Quick Chat Web", action: #selector(quit), keyEquivalent: "q")
-        for item in menu.items where item.action != nil && item.target == nil { item.target = self }
-        status.menu = menu
+    init(config: QuickChatConfig, updates: UpdateController) {
+        self.config = config
+        self.sessionPath = config.t3Path
+        self.session = WebChatSession(cliPath: config.t3Path)
+        self.updates = updates
+        super.init()
 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -102,12 +87,10 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             return nil
         }
         updates.onChange = { [weak self] in self?.refreshUpdateButton() }
-        updates.start()
         if T3App.serverIsRunning { connect() }
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        updates.stop()
+    func stop() {
         stopDragDisplayLink()
         let session = session
         let done = DispatchSemaphore(value: 0)
@@ -125,9 +108,7 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             in: nil, in: .defaultClient, completionHandler: nil)
     }
 
-    @objc private func quit() { NSApp.terminate(nil) }
-
-    @objc private func toggle() {
+    func toggle() {
         if panel.isVisible {
             filePicker?.cancel(nil)
             settling?.cancel()
@@ -139,7 +120,7 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         }
     }
 
-    private func show() {
+    func show() {
         if !connecting && origin.map(session.isCurrent) != true { connect() }
         let point = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
@@ -339,7 +320,7 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         web.evaluateJavaScript("window.focusComposer?.()", in: nil, in: .defaultClient)
     }
 
-    @objc private func newChat() {
+    @objc func newChat() {
         if !panel.isVisible { show() }
         guard !connecting else { return }
         guard let origin, session.isCurrent(origin) else { connect(); return }
@@ -347,7 +328,7 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         web.evaluateJavaScript("window.newChat()", in: nil, in: .defaultClient)
     }
 
-    @objc private func openThread() {
+    @objc func openThread() {
         let path = web.url?.pathComponents ?? []
         if path.count == 3, UUID(uuidString: path[1]) != nil, let app = T3App.url(named: config.t3AppName),
            let url = URL(string: "t3code://threads")?.appendingPathComponent(path[1]).appendingPathComponent(path[2]) {
@@ -357,7 +338,7 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         }
     }
 
-    @objc private func connect() {
+    @objc func connect() {
         guard !connecting else { return }
         connecting = true
         origin = nil
@@ -371,6 +352,11 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             do {
                 guard await T3App.startServer(named: config.t3AppName) else { throw T3ServerError.didNotStart }
                 if web.url != nil { await session.signOut() }
+                // A config reload must not discard a draft. Switch CLI paths on reconnect.
+                if sessionPath != config.t3Path {
+                    sessionPath = config.t3Path
+                    session = WebChatSession(cliPath: sessionPath)
+                }
                 let (url, cookie) = try await session.signIn()
                 await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
                 origin = url

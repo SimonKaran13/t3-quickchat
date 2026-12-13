@@ -9,8 +9,8 @@
 
 Inspired by the Codex app's old quick-chat prompt overlay that got removed.
 
-It's a separate macOS app that doesn't patch T3 Code. Its threads are ordinary T3 Code
-threads, and your projects, models, favorites, commands and skills all come live from T3 Code.
+Quick Chat opens T3 Code’s own composer, messages and interactive visualizations in a
+floating macOS panel. It uses your local T3 Code installation and keeps threads in T3 Code.
 
 ## Install
 
@@ -22,6 +22,10 @@ Needs macOS 14+ and [T3 Code](https://t3.codes) 0.1.13+, opened at least once. T
 checks your setup, asks which shortcut to use, and starts the menu bar app. When a new
 version is available, click the download icon beside the composer. Click the restart
 icon and confirm when you're ready to install it.
+
+**Upgrading from 0.2.x?** If automatic updates are enabled, leave Quick Chat running
+and idle to receive the new version. Otherwise run `t3qc update` once. From 0.3.0
+onward, background checks only look for releases. You choose when to download and restart.
 
 Uninstall with `t3qc uninstall`.
 
@@ -35,7 +39,10 @@ Uninstall with `t3qc uninstall`.
 | ⌘O | Open the thread in T3 Code |
 | ⌘V / drag / **+** | Attach files or images |
 | `/` `$` `@` | Commands, skills, project files |
-| Esc | Hide (the chat is kept until ⌘N) |
+| Esc | Dismiss a menu |
+
+The panel stays visible when you switch apps. Press your shortcut again to hide it.
+Drag a gap between controls to move it, or hold ⌥ to drag from anywhere.
 
 The chips around the bar pick the project, branch and worktree, and the model pill opens
 T3 Code's model picker with your favorites and reasoning levels.

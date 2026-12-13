@@ -1,13 +1,11 @@
 import AppKit
-import Combine
 import ServiceManagement
-import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var config = QuickChatConfig.load()
-    private var store: ChatStore!
-    private var controller: QuickChatController!
+    private let preview = Updater.Edition.current == .web
+    private lazy var config = preview && !QuickChatConfig.exists ? .fallback : QuickChatConfig.load()
+    private lazy var controller = WebChatDelegate(config: config, updates: updates)
     private var hotKey: GlobalHotKey?
     private var statusItem: NSStatusItem!
     private var hotKeyMenuItem: NSMenuItem!
@@ -15,18 +13,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var shortcutMenu: NSMenu!
     private let updates = UpdateController()
     private var toggleSignal: DispatchSourceSignal?
-    private var debugFollowUp: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         NSApp.mainMenu = Self.makeMainMenu()
 
-        store = ChatStore(config: config)
-        controller = QuickChatController(store: store, updates: updates)
-
         setUpStatusItem()
         registerHotKey()
         updates.start()
+        guard !preview else { return }
 
         // `kill -USR1 <pid>` toggles the bar, for scripting it from other tools.
         signal(SIGUSR1, SIG_IGN)
@@ -38,74 +33,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The `t3qc` command asks the running app to pick up a new config or toggle the bar.
         let center = DistributedNotificationCenter.default()
         center.addObserver(self, selector: #selector(reloadConfig), name: CLI.reloadNotification, object: nil)
-        center.addObserver(self, selector: #selector(toggleFromCommandLine), name: CLI.toggleNotification, object: nil)
+        center.addObserver(self, selector: #selector(togglePanel), name: CLI.toggleNotification, object: nil)
 
-        // Debug aid: T3QC_ATTACH="path,path" starts with those files attached.
-        if let paths = ProcessInfo.processInfo.environment["T3QC_ATTACH"], !paths.isEmpty {
-            store.attach(urls: paths.split(separator: ",").map { URL(fileURLWithPath: String($0)) })
-        }
-
-        // Debug aid: T3QC_AUTOSUBMIT="prompt" opens the bar and sends a prompt on launch.
-        if let prompt = ProcessInfo.processInfo.environment["T3QC_AUTOSUBMIT"], !prompt.isEmpty {
-            // T3QC_HIDDEN sends without opening the bar, so a test doesn't take keyboard focus.
-            if ProcessInfo.processInfo.environment["T3QC_HIDDEN"] == nil { controller.show() }
-            store.draft = prompt
-            store.submit()
-            // Debug aid: T3QC_FOLLOWUP="provider:model|text" switches model and sends once the reply is in.
-            if let parts = ProcessInfo.processInfo.environment["T3QC_FOLLOWUP"]?.split(separator: "|", maxSplits: 1), parts.count == 2 {
-                debugFollowUp = store.$phase.dropFirst().filter { $0 == .idle }.first().sink { [weak self] _ in
-                    DispatchQueue.main.async {
-                        guard let self, let model = self.store.catalog.model(key: String(parts[0])) else { return }
-                        self.store.select(model: model)
-                        self.store.draft = String(parts[1])
-                        self.store.submit()
-                    }
-                }
-            }
-        } else if ProcessInfo.processInfo.environment["T3QC_SHOW"] != nil {
-            // Debug aid: T3QC_SHOW=1 opens the bar; T3QC_SHOW=picker also opens the model picker.
-            if let name = ProcessInfo.processInfo.environment["T3QC_PROJECT"],
-               let project = config.projects.first(where: { $0.name == name }) {
-                store.select(project: project)
-            }
-            controller.show()
-            if ProcessInfo.processInfo.environment["T3QC_SHOW"] == "picker" {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    withAnimation(Motion.pop) { self.store.modelPickerOpen = true }
-                }
-            }
-        } else if !UserDefaults.standard.bool(forKey: "launchedBefore") {
-            // Open once on first launch so it's obvious the app is running.
-            UserDefaults.standard.set(true, forKey: "launchedBefore")
+        let firstLaunch = !UserDefaults.standard.bool(forKey: "launchedBefore")
+        if firstLaunch { UserDefaults.standard.set(true, forKey: "launchedBefore") }
+        if firstLaunch || CommandLine.arguments.contains("--show") || ProcessInfo.processInfo.environment["T3QC_SHOW"] != nil {
             controller.show()
         }
     }
 
-    /// Ends the session the app signed in to T3 Code with.
     func applicationWillTerminate(_ notification: Notification) {
         updates.stop()
-        let server = store.server
-        let done = DispatchSemaphore(value: 0)
-        Task.detached {
-            await server.signOut()
-            done.signal()
-        }
-        _ = done.wait(timeout: .now() + 2)
+        controller.stop()
     }
 
     // MARK: Hotkey
 
     private func registerHotKey() {
         hotKey = nil
-        hotKey = GlobalHotKey(shortcut: config.hotkey) { [weak self] in
+        let shortcut = preview ? "option+shift+space" : config.hotkey
+        hotKey = GlobalHotKey(shortcut: shortcut) { [weak self] in
             self?.controller.toggle()
         }
-        let display = GlobalHotKey.display(config.hotkey)
+        let display = GlobalHotKey.display(shortcut)
         if hotKey == nil {
             hotKeyMenuItem.title = "Shortcut \(display) unavailable"
-            NSLog("t3-quickchat: couldn't register shortcut \(config.hotkey); another app may own it.")
+            NSLog("t3-quickchat: couldn't register shortcut \(shortcut); another app may own it.")
         } else {
-            hotKeyMenuItem.title = "Open Quick Chat  \(display)"
+            hotKeyMenuItem.title = "Toggle Quick Chat  \(display)"
         }
     }
 
@@ -138,43 +93,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setUpStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let name = preview ? "T3 Quick Chat Web" : "T3 Quick Chat"
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "bubble.left.and.text.bubble.right", accessibilityDescription: "T3 Quick Chat")
+            button.toolTip = name
+            let icon = preview ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.text.bubble.right"
+            button.image = NSImage(systemSymbolName: icon, accessibilityDescription: name)
             button.image?.isTemplate = true
         }
 
         let menu = NSMenu()
-        hotKeyMenuItem = NSMenuItem(title: "Open Quick Chat", action: #selector(openPanel), keyEquivalent: "")
+        hotKeyMenuItem = NSMenuItem(title: "Open Quick Chat", action: #selector(togglePanel), keyEquivalent: "")
         menu.addItem(hotKeyMenuItem)
-        menu.addItem(NSMenuItem(title: "Open T3 Code", action: #selector(openT3), keyEquivalent: ""))
-        menu.addItem(.separator())
-        let shortcutItem = NSMenuItem(title: "Shortcut", action: nil, keyEquivalent: "")
-        shortcutMenu = NSMenu()
-        shortcutItem.submenu = shortcutMenu
-        menu.addItem(shortcutItem)
-        menu.addItem(NSMenuItem(title: "Edit Config…", action: #selector(editConfig), keyEquivalent: ","))
-        menu.addItem(NSMenuItem(title: "Reload Config", action: #selector(reloadConfig), keyEquivalent: "r"))
-        launchAtLoginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
-        menu.addItem(launchAtLoginItem)
+        menu.addItem(withTitle: "New Chat", action: #selector(WebChatDelegate.newChat), keyEquivalent: "n").target = controller
+        menu.addItem(withTitle: "Open in T3 Code", action: #selector(WebChatDelegate.openThread), keyEquivalent: "o").target = controller
+        menu.addItem(withTitle: "Reconnect", action: #selector(WebChatDelegate.connect), keyEquivalent: "").target = controller
+        if !preview {
+            menu.addItem(.separator())
+            let shortcutItem = NSMenuItem(title: "Shortcut", action: nil, keyEquivalent: "")
+            shortcutMenu = NSMenu()
+            shortcutItem.submenu = shortcutMenu
+            menu.addItem(shortcutItem)
+            menu.addItem(NSMenuItem(title: "Edit Config…", action: #selector(editConfig), keyEquivalent: ","))
+            menu.addItem(NSMenuItem(title: "Reload Config", action: #selector(reloadConfig), keyEquivalent: "r"))
+            launchAtLoginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+            menu.addItem(launchAtLoginItem)
+            menu.delegate = self
+        }
         menu.addItem(.separator())
         menu.addItem(updates.menuItem)
         let version = NSMenuItem(title: "Version \(Updater.currentVersion ?? "dev")", action: nil, keyEquivalent: "")
         version.isEnabled = false
         menu.addItem(version)
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit T3 Quick Chat", action: #selector(quit), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "Quit " + name, action: #selector(quit), keyEquivalent: "q"))
         for item in menu.items where item.action != nil && item.target == nil { item.target = self }
-        menu.delegate = self
         statusItem.menu = menu
     }
 
-    @objc private func openPanel() { controller.show() }
-
-    @objc private func toggleFromCommandLine() { controller.toggle() }
-
-    @objc private func openT3() {
-        T3App.launch(named: config.t3AppName)
-    }
+    @objc private func togglePanel() { controller.toggle() }
 
     @objc private func editConfig() {
         config.save() // make sure the file exists with every key spelled out
@@ -183,7 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func reloadConfig() {
         config = QuickChatConfig.load()
-        store.apply(config: config)
+        controller.config = config
         registerHotKey()
     }
 
@@ -205,18 +161,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func quit() { NSApp.terminate(nil) }
 
-    /// ⌘V: files or a bare image on the clipboard become attachments; anything else pastes as text.
-    @objc func pasteIntoBar(_ sender: Any?) {
-        // Debug aid: T3QC_PASTEBOARD names a pasteboard to read instead of the clipboard.
-        let pasteboard = ProcessInfo.processInfo.environment["T3QC_PASTEBOARD"]
-            .map { NSPasteboard(name: NSPasteboard.Name($0)) } ?? .general
-        if controller.isKey, store.attach(from: pasteboard) { return }
-        NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: sender)
-    }
-
     /// Accessory apps show no menu bar, but text fields still need the Edit menu's key
     /// equivalents for copy, paste, undo and select all.
-    static func makeMainMenu(paste: Selector = #selector(AppDelegate.pasteIntoBar(_:))) -> NSMenu {
+    private static func makeMainMenu() -> NSMenu {
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
@@ -233,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(.separator())
         edit.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
         edit.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
-        edit.addItem(NSMenuItem(title: "Paste", action: paste, keyEquivalent: "v"))
+        edit.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
         edit.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
         editItem.submenu = edit
         main.addItem(editItem)
