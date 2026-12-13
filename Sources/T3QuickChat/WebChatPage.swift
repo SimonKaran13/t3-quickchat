@@ -118,7 +118,7 @@ enum WebChatPage {
         }
         [data-quick-draft] [data-chat-composer-overlay] {
           justify-content: flex-start;
-          padding: 0 0 8px;
+          padding: 0 0 \#(WebChatPlacement.inset)px;
           --quick-surface: var(--card);
           --quick-shadow: 0 2px 6px #0002, 0 6px 20px #0002;
         }
@@ -127,12 +127,20 @@ enum WebChatPage {
         [data-quick-draft] [data-chat-composer-overlay]::before {
           content: "";
           flex: 0 1 var(--quick-top, 420px);
-          min-height: 52px;
+          min-height: \#(WebChatPlacement.minimumTop)px;
         }
         [data-quick-draft] .chat-composer-lane {
           flex: none;
           margin-top: 0;
-          padding-inline: clamp(16px, (100vw - 560px) / 2, 50px) !important;
+          /* Redistribute the transparent gutters without resizing the editor. */
+          --quick-gutter: clamp(16px, (100vw - 560px) / 2, 50px);
+          padding-left: calc(var(--quick-gutter) + var(--quick-shift, 0px)) !important;
+          padding-right: calc(var(--quick-gutter) - var(--quick-shift, 0px)) !important;
+        }
+        /* The panel already respects the Dock. T3's page spacer would add
+           another 16–20px below the floating footer. */
+        [data-quick-draft] [data-chat-composer-stack] [class*="safe-area-inset-bottom"]:empty:last-child {
+          display: none !important;
         }
         [data-quick-draft] [data-slot="composer-host"] {
           background: var(--quick-surface);
@@ -333,8 +341,9 @@ enum WebChatPage {
           : '');
         placeUpdate();
       };
-      window.positionComposer = top => {
+      window.positionComposer = (top, shift = 0) => {
         root.style.setProperty('--quick-top', top + 'px');
+        root.style.setProperty('--quick-shift', shift + 'px');
         if (root.hasAttribute('data-quick-draft')) layoutDraft();
       };
 
@@ -374,7 +383,7 @@ enum WebChatPage {
 
       function layoutDraft() {
         if (!stack) return;
-        const height = Math.ceil(stack.getBoundingClientRect().height + 8);
+        const height = Math.ceil(stack.getBoundingClientRect().height + \#(WebChatPlacement.inset));
         const host = stack.querySelector('[data-slot="composer-host"]') || stack;
         const card = host.getBoundingClientRect();
         const chip = stack.querySelector('[data-draft-project-trigger]');

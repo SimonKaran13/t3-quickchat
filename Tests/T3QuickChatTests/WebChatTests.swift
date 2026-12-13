@@ -91,12 +91,13 @@ struct WebChatTests {
               <div data-workspace-area="conversation"></div>
               <div data-chat-composer-overlay style="display:flex;flex-direction:column">
                 <div class="chat-composer-lane">
-                  <div data-chat-composer-stack style="height:130px">
+                  <div data-chat-composer-stack>
                     <div style="position:absolute"><button data-draft-project-trigger aria-controls="projects">Project</button></div>
                     <div data-slot="composer-host" style="position:relative;height:90px">
                       <div data-testid="composer-editor" contenteditable="true"></div>
                     </div>
                     <div data-slot="composer-context-strip" style="height:40px"></div>
+                    <div class="h-[calc(env(safe-area-inset-bottom)+1.25rem)]" style="height:20px"></div>
                   </div>
                 </div>
               </div>
@@ -146,9 +147,16 @@ struct WebChatTests {
         let after = try await web.evaluateJavaScript(bounds) as? String
         #expect(after == initial)
         #expect(messages.modes == [true])
-        for (top, side) in [(52, "below"), (510, "above")] {
-            _ = try await web.callAsyncJavaScript("window.positionComposer(top)",
-                arguments: ["top": top], in: nil, contentWorld: .defaultClient)
+        for (top, shift, side) in [(36, -46, "below"), (526, 46, "above")] {
+            _ = try await web.callAsyncJavaScript("window.positionComposer(top, shift)",
+                arguments: ["top": top, "shift": shift], in: nil, contentWorld: .defaultClient)
+            let card = try await web.evaluateJavaScript("""
+                (() => {
+                    const box = document.querySelector('[data-slot=composer-host]').getBoundingClientRect();
+                    return [box.left, box.top, box.width].map(Math.round);
+                })()
+                """)
+            #expect(card as? [Int] == [50 + shift, top, 560])
             let before = try await web.evaluateJavaScript(bounds) as? String
             _ = try await web.evaluateJavaScript("""
                 document.querySelector('button').setAttribute('aria-expanded','true');
@@ -159,7 +167,8 @@ struct WebChatTests {
                 (() => {
                     const portal = document.getElementById('projects').parentElement;
                     const box = portal.getBoundingClientRect();
-                    return box.top >= 0 && box.bottom <= innerHeight && portal.dataset.quickSide;
+                    return box.left >= 0 && box.right <= innerWidth &&
+                        box.top >= 0 && box.bottom <= innerHeight && portal.dataset.quickSide;
                 })()
                 """)
             #expect(placement as? String == side)
@@ -205,7 +214,7 @@ struct WebChatTests {
                     for draft in [true, false] {
                         let placement = WebChatPlacement(at: point, in: bounds, canvas: canvas, draft: draft)
                         #expect(bounds.contains(placement.frame))
-                        #expect(placement.top >= 52)
+                        #expect(placement.top >= 36)
                         #expect(placement.top + 145 <= placement.frame.height)
                     }
                 }
@@ -226,6 +235,48 @@ struct WebChatTests {
         let top = try #require(release.composerTop)
         #expect(top + drag.draftHeight == drag.frame.height)
         #expect(origin.y - 290 == release.origin.y - top)
+    }
+
+    @Test(arguments: [660, 600, 540])
+    func draftCanReachEachCornerWithoutJumpingOnRelease(width: Int) throws {
+        let screen = NSRect(x: -1200, y: -50, width: width == 660 ? 1200 : width + 8, height: 900)
+        let frame = NSRect(x: screen.midX - CGFloat(width) / 2, y: 70, width: CGFloat(width), height: 660)
+        let gutter: CGFloat = width == 660 ? 50 : width == 600 ? 20 : 16
+        let start = NSPoint(x: frame.midX, y: frame.maxY - 320)
+        for left in [true, false] {
+            for upper in [true, false] {
+                var drag = WebChatDrag(start: start, frame: frame, composerTop: 300, option: false,
+                                       allowed: true, desktop: screen, backingScale: 2, draftHeight: 180)
+                let point = NSPoint(x: left ? screen.minX : screen.maxX, y: upper ? screen.maxY : screen.minY)
+                let tracking = drag.trackingOrigin(at: point)
+                let tracked = try #require(tracking)
+                let drop = try #require(drag.releasePosition(at: point, in: screen))
+                let top = try #require(drop.composerTop)
+                #expect(screen.contains(NSRect(origin: drop.origin, size: frame.size)))
+                #expect(drop.origin.x + drop.shift == tracked.x)
+                #expect(drop.origin.y - top == tracked.y - 300)
+                let gap = left ? tracked.x - screen.minX : screen.maxX - tracked.x - frame.width
+                #expect(gap + gutter == 8)
+                let cardTop = drop.origin.y + frame.height - top
+                if upper {
+                    #expect(screen.maxY - (cardTop + 32) == 8)
+                } else {
+                    #expect(cardTop - (drag.draftHeight - 4) - screen.minY == 8)
+                }
+
+                // Grabbing an already shifted draft must not re-center it.
+                let grab = NSPoint(x: tracked.x + frame.width / 2, y: cardTop - 20)
+                var again = WebChatDrag(start: grab, frame: NSRect(origin: drop.origin, size: frame.size),
+                                        composerTop: top, option: true, allowed: true, desktop: screen,
+                                        backingScale: 2, draftHeight: 180, composerShift: drop.shift)
+                let dx: CGFloat = left ? 6.5 : -6.5
+                let next = NSPoint(x: grab.x + dx, y: grab.y)
+                let moved = again.trackingOrigin(at: next)
+                let released = try #require(again.releasePosition(at: next, in: screen))
+                #expect(moved?.x == drop.origin.x + dx)
+                #expect(released.origin.x + released.shift == tracked.x + dx)
+            }
+        }
     }
 
     @Test func dragKeepsTheVisibleComposerUnderThePointerAtScreenEdges() throws {
@@ -281,7 +332,7 @@ struct WebChatTests {
                                frame: NSRect(x: -850, y: 200, width: 660, height: 660),
                                composerTop: nil, option: true, allowed: true, desktop: screen)
         let result = try #require(drag.releasePosition(at: NSPoint(x: -1400, y: 950), in: screen))
-        #expect(result.origin == NSPoint(x: -1492, y: 332))
+        #expect(result.origin == NSPoint(x: -1496, y: 336))
         #expect(result.composerTop == nil)
     }
 
