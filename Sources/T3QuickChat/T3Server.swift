@@ -928,7 +928,7 @@ actor T3Server {
         }
     }
 
-    private func serverOrigin() throws -> URL {
+    nonisolated func serverOrigin() throws -> URL {
         let path = Self.dataDirectory.appendingPathComponent("userdata/server-runtime.json")
         guard let data = try? Data(contentsOf: path),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -965,7 +965,7 @@ actor T3Server {
         return formatter.date(from: text) ?? ISO8601DateFormatter().date(from: text)
     }
 
-    private func runCLI(_ args: [String]) throws -> Data {
+    func runCLI(_ args: [String]) throws -> Data {
         guard FileManager.default.isExecutableFile(atPath: cliPath) else { throw T3ClientError.cliNotFound(cliPath) }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cliPath)
