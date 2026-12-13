@@ -30,9 +30,11 @@ struct WebChatTests {
     private final class Messages: NSObject, WKScriptMessageHandler {
         var modes: [Bool] = []
         var hidden = false
+        var updateRequested = false
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             if message.body as? String == "hide" { hidden = true }
+            if message.body as? String == "quickUpdate" { updateRequested = true }
             if let state = message.body as? [String: Any], state["ready"] as? Bool == true {
                 if let draft = state["draft"] as? Bool { modes.append(draft) }
             }
@@ -91,7 +93,10 @@ struct WebChatTests {
                 <div class="chat-composer-lane">
                   <div data-chat-composer-stack style="height:130px">
                     <div style="position:absolute"><button data-draft-project-trigger aria-controls="projects">Project</button></div>
-                    <div data-testid="composer-editor" contenteditable="true"></div>
+                    <div data-slot="composer-host" style="position:relative;height:90px">
+                      <div data-testid="composer-editor" contenteditable="true"></div>
+                    </div>
+                    <div data-slot="composer-context-strip" style="height:40px"></div>
                   </div>
                 </div>
               </div>
@@ -106,6 +111,26 @@ struct WebChatTests {
         #expect(clear as? Bool == true)
         let bounds = "JSON.stringify(document.querySelector('[data-testid=composer-editor]').getBoundingClientRect())"
         let initial = try await web.evaluateJavaScript(bounds) as? String
+        for action in [UpdateController.Action.download, .downloading, .restart, nil] {
+            let valid = try await web.callAsyncJavaScript("""
+                window.quickUpdate(action, 'Update label');
+                const buttons = document.querySelectorAll('[data-quick-update]');
+                if (!action) return buttons.length === 0;
+                const button = buttons[0];
+                button.click();
+                return buttons.length === 1 && button.textContent.trim() === '' &&
+                    button.offsetWidth === 24 && button.offsetHeight === 24 &&
+                    button.title === 'Update label' && button.querySelector('svg') !== null &&
+                    !!button.querySelector('.quick-check') === (action === 'restart') &&
+                    button.getAttribute('aria-label') === 'Update label' &&
+                    button.disabled === (action === 'downloading');
+                """, arguments: ["action": action?.rawValue ?? ""],
+                in: nil, contentWorld: .defaultClient)
+            #expect(valid as? Bool == true)
+            let withUpdate = try await web.evaluateJavaScript(bounds) as? String
+            #expect(withUpdate == initial)
+        }
+        #expect(!messages.updateRequested)
         _ = try await web.evaluateJavaScript("""
             document.querySelector('button').setAttribute('data-popup-open','');
             document.body.insertAdjacentHTML('beforeend', '<div role="dialog" data-open></div>');
@@ -155,6 +180,14 @@ struct WebChatTests {
             document.querySelector('[data-workspace-area]').setAttribute('data-timeline-root', '')
             """)
         try await messages.waitFor { messages.modes == [true, false] }
+        let aboveCheckout = try await web.callAsyncJavaScript("""
+            window.quickUpdate('downloading', 'Update label');
+            const button = document.querySelector('[data-quick-update]').getBoundingClientRect();
+            const host = document.querySelector('[data-slot=composer-host]').getBoundingClientRect();
+            const strip = document.querySelector('[data-slot=composer-context-strip]').getBoundingClientRect();
+            return button.top >= host.top && button.bottom <= strip.top;
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        #expect(aboveCheckout as? Bool == true)
         let background = try await web.evaluateJavaScript("getComputedStyle(document.querySelector('[data-workspace-area]')).backgroundColor")
         #expect(background as? String == "rgb(0, 0, 0)")
         _ = try await web.evaluateJavaScript("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))")

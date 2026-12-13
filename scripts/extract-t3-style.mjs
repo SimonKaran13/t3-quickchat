@@ -11,9 +11,9 @@ import vm from "node:vm";
 
 const ICONS = [
   "arrow-up", "check", "chevron-down", "chevron-right", "circle-question-mark", "clock", "copy", "corner-up-right",
-  "cpu", "external-link", "file", "file-text", "folder", "git-branch", "git-fork", "image", "info", "lightbulb",
+  "cpu", "download", "external-link", "file", "file-text", "folder", "git-branch", "git-fork", "image", "info", "lightbulb",
   "list-plus", "message-circle-question-mark", "message-square-warning", "monitor", "octagon-alert", "paperclip",
-  "pencil", "plus", "rotate-ccw", "search", "terminal", "square", "square-check", "square-pen", "star", "triangle-alert",
+  "pencil", "plus", "rotate-ccw", "rotate-cw", "search", "terminal", "square", "square-check", "square-pen", "star", "triangle-alert",
   "wand-sparkles", "workflow", "x", "zap",
 ];
 

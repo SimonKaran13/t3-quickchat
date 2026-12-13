@@ -13,6 +13,61 @@ enum WebChatPage {
         [data-chat-composer-surface], [data-chat-composer-body] { cursor: grab }
         [data-chat-composer-surface] [contenteditable] { cursor: text }
 
+        [data-quick-update] {
+          position: absolute;
+          z-index: 11;
+          left: 46px;
+          bottom: 13px;
+          display: grid;
+          place-items: center;
+          width: 24px;
+          height: 24px;
+          padding: 0;
+          border: 0;
+          border-radius: 50%;
+          --update-surface: var(--sidebar-control-surface, var(--card));
+          background: var(--update-surface);
+          color: var(--sidebar-foreground, var(--foreground));
+          cursor: pointer;
+          pointer-events: auto;
+        }
+        [data-quick-draft] [data-quick-update] {
+          left: 14px; top: -32px; bottom: auto;
+          box-shadow: 0 1px 5px #0002, 0 0 0 1px #8883;
+        }
+        [data-quick-update]:enabled:hover { --update-surface: var(--sidebar-row-hover, var(--card)) }
+        [data-quick-update]:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px }
+        [data-quick-update]:disabled { cursor: progress }
+        [data-quick-update]:enabled:active { scale: .96 }
+        [data-quick-update="download"]::after, [data-quick-update] .quick-check {
+          position: absolute;
+          border-radius: 50%;
+          background: currentColor;
+          box-shadow: 0 0 0 1.5px var(--update-surface);
+        }
+        [data-quick-update="download"]::after {
+          content: '';
+          top: 3px; right: 3px;
+          width: 5px; height: 5px;
+        }
+        [data-quick-update] .quick-check {
+          bottom: 2px; right: 2px;
+          padding: 1px;
+          stroke: var(--update-surface);
+        }
+        [data-quick-update="downloading"]::after {
+          content: '';
+          position: absolute;
+          inset: 1px;
+          border-radius: 50%;
+          border: 1.5px solid color-mix(in srgb, currentColor 22%, transparent);
+          border-top-color: currentColor;
+        }
+        @keyframes quick-update-spin { to { transform: rotate(1turn) } }
+        @media (prefers-reduced-motion: no-preference) {
+          [data-quick-update] { transition: scale 100ms ease-out, background-color 100ms ease-out }
+          [data-quick-update="downloading"]::after { animation: quick-update-spin .85s linear infinite }
+        }
         /* The transparent part of the window gives T3's portals room to position
            themselves. Keep both the viewport and the trigger stationary. */
         html:has([data-chat-column]), body:has([data-chat-column]),
@@ -247,6 +302,37 @@ enum WebChatPage {
       const root = document.documentElement;
       const reduced = matchMedia('(prefers-reduced-motion: reduce)');
       let previous = '', stack, field, fieldHeight, draftRect, growth, lastHeight;
+      const update = document.createElement('button');
+      update.type = 'button';
+      function placeUpdate() {
+        if (!stack || !update.dataset.quickUpdate) return;
+        // The checkout strip below the host varies in height and can disappear.
+        const host = stack.querySelector('[data-slot="composer-host"]') || stack;
+        if (update.parentElement !== host) host.append(update);
+      }
+      update.addEventListener('click', event => {
+        if (event.isTrusted && !update.disabled) send('quickUpdate');
+      });
+      window.quickUpdate = (action, label) => {
+        if (!action) {
+          update.remove();
+          delete update.dataset.quickUpdate;
+          return;
+        }
+        update.dataset.quickUpdate = action;
+        update.title = label;
+        update.setAttribute('aria-label', label);
+        update.disabled = action === 'downloading';
+        const path = action === 'restart'
+          ? 'M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5'
+          : 'M12 15V3 M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5';
+        update.innerHTML = `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"
+            fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="${path}"/></svg>` + (action === 'restart'
+          ? '<svg aria-hidden="true" class="quick-check" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
+          : '');
+        placeUpdate();
+      };
       window.positionComposer = top => {
         root.style.setProperty('--quick-top', top + 'px');
         if (root.hasAttribute('data-quick-draft')) layoutDraft();
@@ -348,6 +434,7 @@ enum WebChatPage {
           }
           return;
         }
+        placeUpdate();
         const project = stack?.querySelector('[data-draft-project-trigger]');
         // The optimistic timeline arrives before T3 replaces the draft URL.
         // Switch on that render to avoid flashing a transparent conversation.

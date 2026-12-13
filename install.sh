@@ -19,7 +19,7 @@
 #   T3QC_INSTALL_DIR  install the app here instead of ~/Applications
 #   T3QC_BIN_DIR      put the t3qc command here instead of a folder on your PATH
 #   T3QC_BASE_URL     download the zip and checksum from here (a mirror, or file:// for testing)
-#   T3QC_UNATTENDED   set to 1 to never ask anything (the app's own updater does)
+#   T3QC_UNATTENDED   set to 1 to skip interactive prompts
 set -eu
 
 REPO="SimonKaran13/t3-quickchat"
@@ -150,7 +150,7 @@ main() {
   [ "$major" -ge 14 ] || fail "T3 Quick Chat needs macOS 14 or later (this Mac runs $(sw_vers -productVersion))."
 
   # Questions need a person at a terminal. `curl | sh` leaves stdin on the pipe, so they
-  # are read from /dev/tty, which the app's own updater doesn't have.
+  # are read from /dev/tty when available.
   INTERACTIVE=0
   if [ -z "${T3QC_UNATTENDED:-}" ] && ( : < /dev/tty ) 2>/dev/null; then INTERACTIVE=1; fi
   first_install=1

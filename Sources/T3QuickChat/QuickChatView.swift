@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct QuickChatView: View {
     @ObservedObject var store: ChatStore
     @ObservedObject var viewport: QuickChatViewport
+    @ObservedObject var updates: UpdateController
     var onDismiss: () -> Void
     var onLayout: (Layout) -> Void = { _ in }
 
@@ -62,6 +63,16 @@ struct QuickChatView: View {
         let upperCardHeight = pickerOpen ? pickerHeight + 1 : (store.hasConversation ? transcriptViewportHeight + 1 : 0)
         VStack(alignment: .leading, spacing: Self.rowSpacing) {
             HStack(spacing: 6) {
+                if let action = updates.action {
+                    Button { updates.performAction() } label: {
+                        UpdateIcon(action: action)
+                    }
+                    .buttonStyle(PressScale())
+                    .fixedSize()
+                    .disabled(action == .downloading)
+                    .help(updates.actionLabel)
+                    .accessibilityLabel(updates.actionLabel)
+                }
                 Spacer()
                 projectChip
                 Chip(icon: "monitor", title: store.machineName, showsChevron: false)
@@ -692,6 +703,50 @@ struct ProviderIcon: View {
                 .foregroundStyle(Theme.icon)
                 .frame(width: size, height: size)
         }
+    }
+}
+
+private struct UpdateIcon: View {
+    let action: UpdateController.Action
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+    @State private var spinning = false
+
+    var body: some View {
+        let surface = Color(nsColor: Theme.nsColor(hovering && action != .downloading ? "sidebarRowHover" : "sidebarControlSurface"))
+        let foreground = Color(nsColor: Theme.nsColor("sidebarForeground"))
+        ZStack {
+            LucideIcon(action == .restart ? "rotate-cw" : "download", size: 14)
+            switch action {
+            case .download:
+                Circle().frame(width: 5, height: 5)
+                    .overlay(Circle().stroke(surface, lineWidth: 1.5).padding(-0.75))
+                    .offset(x: 6.5, y: -6.5)
+            case .downloading:
+                Circle().strokeBorder(foreground.opacity(0.22), lineWidth: 1.5).padding(1)
+                Circle().trim(from: 0, to: 0.25)
+                    .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                    .padding(1.75)
+                    .rotationEffect(.degrees(spinning && !reduceMotion ? 360 : 0))
+                    .animation(reduceMotion ? nil : .linear(duration: 0.85).repeatForever(autoreverses: false), value: spinning)
+                    .onAppear { spinning = true }
+                    .onDisappear { spinning = false }
+            case .restart:
+                LucideIcon("check", size: 7, lineWidth: 3)
+                    .foregroundStyle(surface)
+                    .frame(width: 9, height: 9)
+                    .background(foreground, in: Circle())
+                    .overlay(Circle().stroke(surface, lineWidth: 1.5).padding(-0.75))
+                    .offset(x: 5.5, y: 5.5)
+            }
+        }
+        .foregroundStyle(foreground)
+        .frame(width: 24, height: 24)
+        .background(surface, in: Circle())
+        .shadow(color: .black.opacity(0.13), radius: 4, y: 2)
+        .contentShape(Circle())
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
     }
 }
 
