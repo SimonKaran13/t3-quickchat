@@ -219,9 +219,12 @@ enum WebChatPage {
         if (!popup()) editor()?.focus({ preventScroll: true });
       };
       window.newChat = () => {
-        const button = document.querySelector('[data-chat-column] header button[aria-label^="New thread"]');
-        if (button) button.click();
-        else location.assign('/');
+        // Shift-click is T3's "new thread in current project" action. The
+        // sidebar also exists in projectless chats and translated clients.
+        const button = document.querySelector('button[data-slot="sidebar-menu-button"]:has(.lucide-square-pen)');
+        if (!button) { location.assign('/'); return; }
+        button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+        requestAnimationFrame(window.focusComposer);
       };
       // Only grab unused space. Preserve text selection, files, menus and other
       // interactive elements, even when they are nested inside the composer.
@@ -334,7 +337,17 @@ enum WebChatPage {
           if (stack) resize.observe(stack);
           if (field) resize.observe(field);
         }
-        if (!stack) return;
+        if (!stack) {
+          // A fresh T3 install offers Add Project and Start Without a Project
+          // on the home screen. It has no editor until the user chooses one.
+          if (previous !== 'home' && document.querySelector('[data-workspace-area="home"]')) {
+            previous = 'home';
+            root.removeAttribute('data-quick-draft');
+            draftRect = undefined;
+            send({ draft: false, ready: true });
+          }
+          return;
+        }
         const project = stack?.querySelector('[data-draft-project-trigger]');
         // The optimistic timeline arrives before T3 replaces the draft URL.
         // Switch on that render to avoid flashing a transparent conversation.

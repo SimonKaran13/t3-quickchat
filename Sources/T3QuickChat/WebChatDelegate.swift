@@ -27,6 +27,8 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
     private var lastMouseSample: CFTimeInterval = 0
     private var pendingRelease: (time: CFTimeInterval, point: NSPoint)?
     private var settling: Task<Void, Never>?
+    private var dragCover: NSImageView?
+    private var filePicker: NSOpenPanel?
     private var loadTimeout: Task<Void, Never>?
     private let notice = NSTextField(labelWithString: "Connecting to T3 Code…")
 
@@ -115,6 +117,7 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
 
     @objc private func toggle() {
         if panel.isVisible {
+            filePicker?.cancel(nil)
             settling?.cancel()
             stopDragDisplayLink()
             drag = nil
@@ -125,7 +128,7 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
     }
 
     private func show() {
-        if origin == nil && !connecting { connect() }
+        if !connecting && origin.map(session.isCurrent) != true { connect() }
         let point = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
         if let bounds = screen?.visibleFrame.insetBy(dx: 8, dy: 8) {
@@ -159,7 +162,6 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             stopDragDisplayLink()
             drag = nil
             guard event.window === panel else { return event }
-            settling?.cancel()
             let option = event.modifierFlags.contains(.option)
             let start = panel.convertPoint(toScreen: event.locationInWindow)
             // WebKit will authorize a normal drag only on non-interactive space.
@@ -205,6 +207,8 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         let point = NSEvent.mouseLocation
         trackDrag(at: point)
         if drag?.moved == true, dragDisplayLink == nil, let target = screen(at: point) {
+            // A mere click on a chip must let the previous edge adjustment finish.
+            settling?.cancel()
             attachDragDisplayLink(to: target)
         }
     }
@@ -289,12 +293,17 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
             let cover = NSImageView(frame: web.frame.offsetBy(dx: 0, dy: panel.frame.minY - next.origin.y))
             if let image {
                 cover.image = image
+                dragCover?.removeFromSuperview()
+                dragCover = cover
                 panel.contentView?.addSubview(cover)
                 web.alphaValue = 0
             }
             defer {
-                web.alphaValue = 1
-                cover.removeFromSuperview()
+                if dragCover === cover {
+                    web.alphaValue = 1
+                    cover.removeFromSuperview()
+                    dragCover = nil
+                }
             }
             panel.setFrameOrigin(next.origin)
             composerTop = top
@@ -407,17 +416,28 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        // Leave T3's sandboxed visualization frames alone. Never navigate the panel off the local app.
-        if action.targetFrame?.isMainFrame == false { decisionHandler(.allow); return }
         guard let url = action.request.url, let origin else { decisionHandler(.cancel); return }
-        if action.targetFrame != nil, url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port {
-            decisionHandler(.allow)
-        } else {
-            if action.navigationType == .linkActivated, ["https", "http"].contains(url.scheme) {
-                NSWorkspace.shared.open(url)
-            }
+        let local = url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port
+        if action.navigationType == .linkActivated && (!local || action.targetFrame == nil) {
+            if ["https", "http"].contains(url.scheme) { NSWorkspace.shared.open(url) }
             decisionHandler(.cancel)
+        } else {
+            // Allow visualization resources, but never replace the local top-level page.
+            decisionHandler(local || action.targetFrame?.isMainFrame != true ? .allow : .cancel)
         }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        // WebKit blocks scripted popups without a gesture. Don't forward
+        // window.open from an embedded visualization or arbitrary URL schemes.
+        if action.sourceFrame.isMainFrame, let url = action.request.url,
+           ["https", "http"].contains(url.scheme) { NSWorkspace.shared.open(url) }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        ready = false
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -429,16 +449,28 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if let url = webView.url { load(url) } else { connect() }
+        connect()
     }
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        guard filePicker == nil, panel.isVisible else { completionHandler(nil); return }
+        let previous = NSWorkspace.shared.frontmostApplication
         let picker = NSOpenPanel()
+        filePicker = picker
         picker.allowsMultipleSelection = parameters.allowsMultipleSelection
         picker.canChooseDirectories = parameters.allowsDirectories
-        picker.beginSheetModal(for: panel) { result in
+        picker.level = .modalPanel
+        NSApp.activate(ignoringOtherApps: true)
+        picker.begin { [weak self] result in
+            self?.filePicker = nil
             completionHandler(result == .OK ? picker.urls : nil)
+            if previous?.processIdentifier != getpid() { previous?.activate() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                guard let self, panel.isVisible else { return }
+                panel.makeKeyAndOrderFront(nil)
+                focus()
+            }
         }
     }
 }

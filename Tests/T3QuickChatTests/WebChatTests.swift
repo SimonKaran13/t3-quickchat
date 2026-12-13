@@ -37,6 +37,30 @@ struct WebChatTests {
     }
 
     @MainActor
+    @Test func homeIsUsableAndNewChatUsesTheLocalizedSidebarAction() async throws {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let messages = Messages()
+        config.userContentController.add(messages, contentWorld: .defaultClient, name: "panel")
+        config.userContentController.addUserScript(WKUserScript(
+            source: WebChatPage.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+        ))
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 660, height: 660), configuration: config)
+        web.loadHTMLString("""
+            <main data-workspace-area="home"><button>Projekt hinzufügen</button></main>
+            <button data-slot="sidebar-menu-button" aria-label="Neuer Chat"
+              onclick="document.body.dataset.started = String(event.shiftKey)">
+              <svg class="lucide-square-pen"></svg>
+            </button>
+            """, baseURL: URL(string: "http://localhost/"))
+        try await messages.waitFor { messages.modes == [false] }
+        let started = try await web.callAsyncJavaScript(
+            "window.newChat(); return document.body.dataset.started",
+            arguments: [:], in: nil, contentWorld: .defaultClient)
+        #expect(started as? String == "true")
+    }
+
+    @MainActor
     @Test func pickerKeepsDraftStationaryUntilConversationStarts() async throws {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()

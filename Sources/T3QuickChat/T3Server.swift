@@ -928,7 +928,7 @@ actor T3Server {
         }
     }
 
-    func serverOrigin() throws -> URL {
+    nonisolated func serverOrigin() throws -> URL {
         let path = Self.dataDirectory.appendingPathComponent("userdata/server-runtime.json")
         guard let data = try? Data(contentsOf: path),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
