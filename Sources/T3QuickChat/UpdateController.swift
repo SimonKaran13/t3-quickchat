@@ -116,16 +116,8 @@ final class UpdateController: NSObject, ObservableObject, NSMenuItemValidation {
             prompt.informativeText = "Unsent drafts and attachments will be lost. Sent chats stay in T3 Code."
             prompt.addButton(withTitle: "Restart and Update")
             prompt.addButton(withTitle: "Later")
-            guard present(prompt) == .alertFirstButtonReturn else { return }
-            do {
+            present(prompt) {
                 try Updater.install(candidate, version: version)
-                self.candidate = nil // The relaunch helper owns the backup now.
-                NSApp.terminate(nil)
-            } catch {
-                if error is Updater.RecoveryError { self.candidate = nil }
-                discardCandidate()
-                display(.download)
-                alert("Couldn’t install the update", error.localizedDescription)
             }
         case .downloading, nil:
             break
@@ -136,19 +128,42 @@ final class UpdateController: NSObject, ObservableObject, NSMenuItemValidation {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
-        _ = present(alert)
+        present(alert)
     }
 
-    private func present(_ alert: NSAlert) -> NSApplication.ModalResponse {
+    private func present(_ alert: NSAlert, install: (() throws -> Void)? = nil) {
         let previous = NSWorkspace.shared.frontmostApplication
         let panel = NSApp.keyWindow as? QuickChatPanel
         let onResign = panel?.onResignKey
         panel?.onResignKey = nil
         NSApp.activate(ignoringOtherApps: true)
-        let response = alert.runModal()
+        if alert.runModal() == .alertFirstButtonReturn, let install {
+            do {
+                try install()
+                candidate = nil // The relaunch helper owns the backup now.
+                NSApp.terminate(nil)
+                return
+            } catch {
+                if error is Updater.RecoveryError {
+                    candidate = nil // Preserve the only remaining backup.
+                    version = nil
+                    display(nil)
+                } else {
+                    discardCandidate()
+                    display(.download)
+                }
+                let failure = NSAlert()
+                failure.messageText = "Couldn’t install the update"
+                failure.informativeText = error.localizedDescription
+                failure.runModal()
+            }
+        }
         if previous?.processIdentifier != getpid() { previous?.activate() }
-        if let panel, panel.isVisible { panel.makeKeyAndOrderFront(nil) }
-        panel?.onResignKey = onResign
-        return response
+        // As with the file picker, let the previous application activate
+        // before restoring key focus and the panel's hide-on-blur behavior.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak panel] in
+            if let panel, panel.isVisible { panel.makeKeyAndOrderFront(nil) }
+            panel?.onResignKey = onResign
+        }
     }
 }
