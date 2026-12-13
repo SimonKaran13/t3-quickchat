@@ -3,6 +3,17 @@ import WebKit
 @testable import T3QuickChat
 
 struct WebChatTests {
+    @MainActor
+    @Test func visualizationLinksRespectTheirTargetFrame() {
+        let origin = URL(string: "http://localhost:3000")!
+        let external = URL(string: "https://example.org/details")!
+        #expect(WebChatDelegate.destination(for: external, origin: origin, targetIsMain: false, link: true) == .webView)
+        #expect(WebChatDelegate.destination(for: external, origin: origin, targetIsMain: nil, link: true) == .browser)
+        #expect(WebChatDelegate.destination(for: external, origin: origin, targetIsMain: true, link: true) == .browser)
+        #expect(WebChatDelegate.destination(for: external, origin: origin, targetIsMain: true, link: false) == .cancel)
+        #expect(WebChatDelegate.destination(for: origin, origin: origin, targetIsMain: true, link: true) == .webView)
+    }
+
     @Test func pairingRequiresLocalServerOrigin() throws {
         for address in ["http://127.0.0.1:3773", "http://localhost:3000", "http://[::1]:4000"] {
             let url = try #require(URL(string: address))

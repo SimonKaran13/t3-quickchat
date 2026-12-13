@@ -329,10 +329,9 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
 
     @objc private func newChat() {
         if !panel.isVisible { show() }
-        guard ready else {
-            if let origin { load(origin) }
-            return
-        }
+        guard !connecting else { return }
+        guard let origin, session.isCurrent(origin) else { connect(); return }
+        guard ready else { return } // A fresh connection already opens a draft.
         web.evaluateJavaScript("window.newChat()", in: nil, in: .defaultClient)
     }
 
@@ -349,6 +348,7 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
     @objc private func connect() {
         guard !connecting else { return }
         connecting = true
+        origin = nil
         notice.stringValue = "Connecting to T3 Code…"
         notice.isHidden = false
         web.isHidden = true
@@ -414,16 +414,26 @@ final class WebChatDelegate: NSObject, NSApplicationDelegate, WKNavigationDelega
         }
     }
 
+    enum Destination { case webView, browser, cancel }
+
+    static func destination(for url: URL, origin: URL, targetIsMain: Bool?, link: Bool) -> Destination {
+        // An existing visualization frame owns its links. A nil target requests a new window.
+        if targetIsMain == false { return .webView }
+        let local = url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port
+        if link && (!local || targetIsMain == nil) {
+            return ["https", "http"].contains(url.scheme) ? .browser : .cancel
+        }
+        return local || targetIsMain == nil ? .webView : .cancel
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url, let origin else { decisionHandler(.cancel); return }
-        let local = url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port
-        if action.navigationType == .linkActivated && (!local || action.targetFrame == nil) {
-            if ["https", "http"].contains(url.scheme) { NSWorkspace.shared.open(url) }
-            decisionHandler(.cancel)
-        } else {
-            // Allow visualization resources, but never replace the local top-level page.
-            decisionHandler(local || action.targetFrame?.isMainFrame != true ? .allow : .cancel)
+        switch Self.destination(for: url, origin: origin, targetIsMain: action.targetFrame?.isMainFrame,
+                                link: action.navigationType == .linkActivated) {
+        case .webView: decisionHandler(.allow)
+        case .browser: NSWorkspace.shared.open(url); decisionHandler(.cancel)
+        case .cancel: decisionHandler(.cancel)
         }
     }
 
