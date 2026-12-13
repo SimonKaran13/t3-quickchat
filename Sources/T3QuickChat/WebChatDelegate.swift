@@ -39,23 +39,11 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         self.updates = updates
         super.init()
 
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        let scripts = configuration.userContentController
-        scripts.add(self, contentWorld: .defaultClient, name: "panel")
-        scripts.addUserScript(WKUserScript(source: WebChatPage.script, injectionTime: .atDocumentEnd,
-                                           forMainFrameOnly: true, in: .defaultClient))
         let container = NSView(frame: NSRect(origin: .zero, size: canvas))
         container.wantsLayer = true
         container.layer?.cornerRadius = 18
         container.layer?.masksToBounds = true
-        web = WKWebView(frame: container.bounds, configuration: configuration)
-        web.underPageBackgroundColor = .clear
-        // On macOS, underPageBackgroundColor only covers the overscroll area.
-        if web.responds(to: NSSelectorFromString("_setDrawsBackground:")) {
-            web.setValue(false, forKey: "drawsBackground")
-        }
-        web.autoresizingMask = [.width, .height]
+        web = WebChatPage.makeWebView(frame: container.bounds, handler: self)
         web.navigationDelegate = self
         web.uiDelegate = self
         container.addSubview(web)

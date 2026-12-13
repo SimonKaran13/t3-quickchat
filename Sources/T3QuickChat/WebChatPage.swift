@@ -1,7 +1,27 @@
+import WebKit
+
 /// T3 doesn't expose an embed route. Keep the nightly-specific layout hooks here.
 /// The app still owns the live editor, timeline, dialogs, asset frames and routing.
 enum WebChatPage {
-    static let script = #"""
+    @MainActor
+    static func makeWebView(frame: NSRect, handler: WKScriptMessageHandler) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let scripts = configuration.userContentController
+        scripts.add(handler, contentWorld: .defaultClient, name: "panel")
+        scripts.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd,
+                                           forMainFrameOnly: true, in: .defaultClient))
+        let web = WKWebView(frame: frame, configuration: configuration)
+        web.underPageBackgroundColor = .clear
+        // On macOS, underPageBackgroundColor only covers the overscroll area.
+        if web.responds(to: NSSelectorFromString("_setDrawsBackground:")) {
+            web.setValue(false, forKey: "drawsBackground")
+        }
+        web.autoresizingMask = [.width, .height]
+        return web
+    }
+
+    private static let script = #"""
     (() => {
       const style = document.createElement('style');
       style.textContent = `

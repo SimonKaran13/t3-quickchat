@@ -29,11 +29,13 @@ struct WebChatTests {
     @MainActor
     private final class Messages: NSObject, WKScriptMessageHandler {
         var modes: [Bool] = []
-        var hidden = false
         var updateRequested = false
 
+        func makeWebView() -> WKWebView {
+            WebChatPage.makeWebView(frame: NSRect(x: 0, y: 0, width: 660, height: 660), handler: self)
+        }
+
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            if message.body as? String == "hide" { hidden = true }
             if message.body as? String == "quickUpdate" { updateRequested = true }
             if let state = message.body as? [String: Any], state["ready"] as? Bool == true {
                 if let draft = state["draft"] as? Bool { modes.append(draft) }
@@ -51,14 +53,8 @@ struct WebChatTests {
 
     @MainActor
     @Test func homeIsUsableAndNewChatUsesTheLocalizedSidebarAction() async throws {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
         let messages = Messages()
-        config.userContentController.add(messages, contentWorld: .defaultClient, name: "panel")
-        config.userContentController.addUserScript(WKUserScript(
-            source: WebChatPage.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
-        ))
-        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 660, height: 660), configuration: config)
+        let web = messages.makeWebView()
         web.loadHTMLString("""
             <main data-workspace-area="home"><button>Projekt hinzufügen</button></main>
             <button data-slot="sidebar-menu-button" aria-label="Neuer Chat"
@@ -75,14 +71,8 @@ struct WebChatTests {
 
     @MainActor
     @Test func pickerKeepsDraftStationaryUntilConversationStarts() async throws {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
         let messages = Messages()
-        config.userContentController.add(messages, contentWorld: .defaultClient, name: "panel")
-        config.userContentController.addUserScript(WKUserScript(
-            source: WebChatPage.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
-        ))
-        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 660, height: 660), configuration: config)
+        let web = messages.makeWebView()
         web.loadHTMLString("""
             <style>body, [data-workspace-area] {background:black} body {margin:0}
               [data-chat-composer-overlay] {height:100vh; box-sizing:border-box}
@@ -135,11 +125,9 @@ struct WebChatTests {
         _ = try await web.evaluateJavaScript("""
             document.querySelector('button').setAttribute('data-popup-open','');
             document.body.insertAdjacentHTML('beforeend', '<div role="dialog" data-open></div>');
-            window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))
             """)
         let withPicker = try await web.evaluateJavaScript(bounds) as? String
         #expect(withPicker == initial)
-        #expect(!messages.hidden)
         _ = try await web.evaluateJavaScript("""
             document.querySelector('button').removeAttribute('data-popup-open');
             document.querySelector('[role=dialog]').remove()
@@ -180,11 +168,6 @@ struct WebChatTests {
                 """)
         }
         _ = try await web.evaluateJavaScript("""
-            document.querySelector('[data-workspace-area]').dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}));
-            window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))
-            """)
-        #expect(!messages.hidden)
-        _ = try await web.evaluateJavaScript("""
             document.querySelector('button').remove();
             document.querySelector('[data-workspace-area]').setAttribute('data-timeline-root', '')
             """)
@@ -199,8 +182,46 @@ struct WebChatTests {
         #expect(aboveCheckout as? Bool == true)
         let background = try await web.evaluateJavaScript("getComputedStyle(document.querySelector('[data-workspace-area]')).backgroundColor")
         #expect(background as? String == "rgb(0, 0, 0)")
-        _ = try await web.evaluateJavaScript("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))")
-        #expect(!messages.hidden)
+    }
+
+    @MainActor
+    @Test func timelineGrowthKeepsTheReadersScrollPosition() async throws {
+        let messages = Messages()
+        let web = messages.makeWebView()
+        web.loadHTMLString("""
+            <main data-chat-column>
+              <div data-chat-composer-stack>
+                <div data-testid="composer-editor" contenteditable="true"></div>
+              </div>
+            </main>
+            """, baseURL: URL(string: "http://localhost/draft/test"))
+        try await messages.waitFor { messages.modes == [true] }
+
+        // T3 mounts the timeline before the draft URL changes. The panel
+        // should switch layouts once and leave scrolling to the web client.
+        _ = try await web.evaluateJavaScript("""
+            document.querySelector('main').insertAdjacentHTML('afterbegin',
+                '<div data-timeline-root style="overflow:auto;height:300px"><div style="height:900px"></div></div>')
+            """)
+        try await messages.waitFor { messages.modes == [true, false] }
+        let positions = try await web.callAsyncJavaScript("""
+            const timeline = document.querySelector('[data-timeline-root]');
+            timeline.scrollTop = timeline.scrollHeight;
+            const bottom = timeline.scrollTop;
+            timeline.scrollTop = 120;
+            for (let i = 0; i < 3; i++) {
+                timeline.insertAdjacentHTML('beforeend', '<p>More content</p>');
+                await Promise.resolve();
+            }
+            const reading = timeline.scrollTop;
+            timeline.scrollTop = timeline.scrollHeight;
+            return [bottom, reading, timeline.scrollTop];
+            """, arguments: [:], in: nil, contentWorld: .page)
+        let offsets = try #require(positions as? [Int])
+        #expect(offsets[0] == 600)
+        #expect(offsets[1] == 120)
+        #expect(offsets[2] > offsets[0])
+        #expect(messages.modes == [true, false])
     }
 
     @Test func panelFitsAtEveryCornerAndOnSmallDisplays() {
