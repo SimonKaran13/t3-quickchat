@@ -293,11 +293,13 @@ enum WebChatPage {
       document.head.append(style);
       const send = value => window.webkit.messageHandlers.panel.postMessage(value);
       const editor = () => document.querySelector('[data-testid="composer-editor"]');
-      const popup = () => document.querySelector(
-        '[data-popup-open], [role="dialog"][data-open], [role="menu"][data-open], ' +
-        '[role="listbox"]:not([hidden], [data-closed], [data-closed] *), [data-slot="popover-popup"][data-open], ' +
-        '[data-chat-composer-form] [aria-expanded="true"]'
-      );
+      // The model picker can stay mounted after closing, with its nested
+      // search input still marked data-popup-open. Ignore the whole closed tree.
+      const popup = () => document.querySelector(`
+        :is([data-popup-open], [role="dialog"][data-open], [role="menu"][data-open],
+            [role="listbox"], [data-slot="popover-popup"][data-open],
+            [data-chat-composer-form] [aria-expanded="true"]):not([hidden], [hidden] *, [data-closed], [data-closed] *)
+      `);
       window.focusComposer = () => {
         if (!popup()) editor()?.focus({ preventScroll: true });
       };

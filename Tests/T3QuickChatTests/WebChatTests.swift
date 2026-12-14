@@ -30,12 +30,16 @@ struct WebChatTests {
     private final class Messages: NSObject, WKScriptMessageHandler {
         var modes: [Bool] = []
         var updateRequested = false
+        var presses = 0
+        var drags = 0
 
         func makeWebView() -> WKWebView {
             WebChatPage.makeWebView(frame: NSRect(x: 0, y: 0, width: 660, height: 660), handler: self)
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.body as? String == "pressed" { presses += 1 }
+            if message.body as? String == "drag" { drags += 1 }
             if message.body as? String == "quickUpdate" { updateRequested = true }
             if let state = message.body as? [String: Any], state["ready"] as? Bool == true {
                 if let draft = state["draft"] as? Bool { modes.append(draft) }
@@ -67,6 +71,64 @@ struct WebChatTests {
             "window.newChat(); return document.body.dataset.started",
             arguments: [:], in: nil, contentWorld: .defaultClient)
         #expect(started as? String == "true")
+    }
+
+    @MainActor
+    @Test func closingModelPickerRestoresComposerDragging() async throws {
+        _ = NSApplication.shared
+        let messages = Messages()
+        let web = messages.makeWebView()
+        let panel = QuickChatPanel()
+        panel.setContentSize(web.frame.size)
+        panel.contentView = web
+        defer { panel.close() }
+        // Acknowledge every press after the drag handler, including ignored ones.
+        web.configuration.userContentController.addUserScript(WKUserScript(
+            source: "window.addEventListener('pointerdown', () => webkit.messageHandlers.panel.postMessage('pressed'), true)",
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        web.loadHTMLString("""
+            <div data-chat-column>
+              <div data-chat-composer-stack>
+                <div data-chat-composer-surface style="height:120px">
+                  <div data-testid="composer-editor" contenteditable="true"></div>
+                </div>
+              </div>
+            </div>
+            <div data-slot="popover-popup" data-open>
+              <input role="combobox" data-popup-open aria-expanded="true">
+              <div role="listbox"></div>
+            </div>
+            """, baseURL: URL(string: "http://localhost/draft/test"))
+        try await messages.waitFor { messages.modes == [true] }
+
+        func press(_ selector: String) async throws {
+            let count = messages.presses
+            let y = try await web.evaluateJavaScript("document.querySelector('\(selector)').getBoundingClientRect().bottom - 12")
+            let point = NSPoint(x: 140, y: web.frame.height - (try #require(y as? CGFloat)))
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                if type == .leftMouseDown { web.mouseDown(with: event) } else { web.mouseUp(with: event) }
+            }
+            try await messages.waitFor { messages.presses > count }
+        }
+
+        try await press("[data-chat-composer-surface]")
+        #expect(messages.drags == 0)
+        // The picker remains mounted with its inner combobox still marked open.
+        _ = try await web.evaluateJavaScript("""
+            const picker = document.querySelector('[data-slot=popover-popup]');
+            picker.removeAttribute('data-open');
+            picker.setAttribute('data-closed', '');
+            """)
+        try await press("[data-chat-composer-surface]")
+        #expect(messages.drags == 1)
+        try await press("[contenteditable]")
+        #expect(messages.drags == 2)
+        _ = try await web.evaluateJavaScript("document.querySelector('[contenteditable]').textContent = 'Select this text'")
+        try await press("[contenteditable]")
+        #expect(messages.drags == 2)
     }
 
     @MainActor
