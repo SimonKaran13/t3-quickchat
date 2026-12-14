@@ -32,6 +32,7 @@ struct WebChatTests {
         var updateRequested = false
         var presses = 0
         var drags = 0
+        weak var panel: QuickChatPanel?
 
         func makeWebView() -> WKWebView {
             WebChatPage.makeWebView(frame: NSRect(x: 0, y: 0, width: 660, height: 660), handler: self)
@@ -41,6 +42,9 @@ struct WebChatTests {
             if message.body as? String == "pressed" { presses += 1 }
             if message.body as? String == "drag" { drags += 1 }
             if message.body as? String == "quickUpdate" { updateRequested = true }
+            if let state = message.body as? [String: Any], let boxes = state["regions"] as? [[CGFloat]] {
+                panel?.mouseRegions = boxes.compactMap(QuickChatPanel.mouseRegion)
+            }
             if let state = message.body as? [String: Any], state["ready"] as? Bool == true {
                 if let draft = state["draft"] as? Bool { modes.append(draft) }
             }
@@ -93,6 +97,7 @@ struct WebChatTests {
                   <div data-testid="composer-editor" contenteditable="true"></div>
                 </div>
               </div>
+              <div id="transparent" style="height:300px"></div>
             </div>
             <div data-slot="popover-popup" data-open>
               <input role="combobox" data-popup-open aria-expanded="true">
@@ -101,9 +106,9 @@ struct WebChatTests {
             """, baseURL: URL(string: "http://localhost/draft/test"))
         try await messages.waitFor { messages.modes == [true] }
 
-        func press(_ selector: String) async throws {
+        func press(_ selector: String, belowBottom offset: Int = -12) async throws {
             let count = messages.presses
-            let y = try await web.evaluateJavaScript("document.querySelector('\(selector)').getBoundingClientRect().bottom - 12")
+            let y = try await web.evaluateJavaScript("document.querySelector('\(selector)').getBoundingClientRect().bottom + \(offset)")
             let point = NSPoint(x: 140, y: web.frame.height - (try #require(y as? CGFloat)))
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
@@ -124,11 +129,95 @@ struct WebChatTests {
             """)
         try await press("[data-chat-composer-surface]")
         #expect(messages.drags == 1)
+        try await press("#transparent")
+        #expect(messages.drags == 1)
         try await press("[contenteditable]")
         #expect(messages.drags == 2)
+        try await press("[data-chat-composer-surface]", belowBottom: 2)
+        #expect(messages.drags == 3)
+        try await press("[data-chat-composer-surface]", belowBottom: 4)
+        #expect(messages.drags == 3)
         _ = try await web.evaluateJavaScript("document.querySelector('[contenteditable]').textContent = 'Select this text'")
         try await press("[contenteditable]")
-        #expect(messages.drags == 2)
+        #expect(messages.drags == 3)
+    }
+
+    @MainActor
+    @Test func onlyVisibleDraftSurfacesCaptureMouseEvents() async throws {
+        _ = NSApplication.shared
+        let messages = Messages()
+        let web = messages.makeWebView()
+        let panel = QuickChatPanel()
+        panel.setContentSize(web.frame.size)
+        panel.contentView = web
+        defer { panel.close() }
+        messages.panel = panel
+        #expect(web.acceptsFirstMouse(for: nil))
+        web.loadHTMLString("""
+            <div data-chat-column>
+              <div data-chat-composer-stack style="position:absolute;left:50px;top:100px;width:560px">
+                <button data-draft-project-trigger style="position:absolute;right:0;top:-32px;width:130px"></button>
+                <div data-slot="composer-host" style="position:relative;height:80px">
+                  <div data-testid="composer-editor" contenteditable="true"></div>
+                </div>
+                <div data-slot="composer-context-strip" style="height:32px">
+                  <button style="position:absolute;right:0;bottom:0;width:100px"></button>
+                </div>
+              </div>
+            </div>
+            <div data-slot="popover-positioner" hidden style="position:absolute;left:300px;top:220px;width:300px;height:200px">
+              <div role="dialog"><div role="listbox"></div></div>
+            </div>
+            """, baseURL: URL(string: "http://localhost/draft/test"))
+        try await messages.waitFor { panel.mouseRegions?.count == 3 }
+        func captures(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            panel.acceptsMouse(at: NSPoint(x: x, y: panel.frame.height - y))
+        }
+        #expect(captures(330, 140))
+        #expect(captures(550, 80))
+        #expect(captures(550, 200))
+        #expect(captures(47.5, 140))
+        #expect(!captures(46.5, 140))
+        #expect(captures(330, 182.5))
+        #expect(!captures(330, 183.5))
+        #expect(captures(550, 65.5))
+        #expect(!captures(550, 64.5))
+        #expect(!captures(550, 96)) // gap between the project chip and card
+        #expect(!captures(51, 101)) // rounded corner
+        #expect(!captures(35, 140))
+        #expect(!captures(330, 80))
+        #expect(!captures(330, 200))
+        #expect(!captures(330, 360))
+
+        // The download button floats above the card and disappears after an update.
+        _ = try await web.callAsyncJavaScript("window.quickUpdate('download', 'Download update')",
+            arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await messages.waitFor { captures(76, 80) }
+        #expect(captures(62, 80))
+        #expect(!captures(60, 80))
+        _ = try await web.callAsyncJavaScript("window.quickUpdate('', '')",
+            arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await messages.waitFor { !captures(76, 80) }
+
+        _ = try await web.evaluateJavaScript("document.querySelector('[hidden]').hidden = false")
+        try await messages.waitFor { panel.mouseRegions?.count == 4 }
+        #expect(captures(330, 360))
+        #expect(captures(298, 360))
+        #expect(!captures(296, 360))
+        #expect(!captures(260, 360))
+        _ = try await web.evaluateJavaScript("""
+            document.querySelector('[data-slot=popover-positioner]').setAttribute('data-closed', '');
+            document.querySelector('[data-slot=composer-host]').style.height = '150px';
+            """)
+        try await messages.waitFor { panel.mouseRegions?.count == 3 && captures(330, 240) }
+        #expect(!captures(330, 360))
+        #expect(captures(550, 270))
+        panel.mouseRegions = []
+        panel.updateMouseRouting()
+        #expect(panel.ignoresMouseEvents)
+        panel.mouseRegions = nil
+        panel.updateMouseRouting()
+        #expect(!panel.ignoresMouseEvents)
     }
 
     @MainActor

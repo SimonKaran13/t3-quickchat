@@ -4,6 +4,25 @@ import QuartzCore
 /// A transparent host for T3's web client. Accept keyboard input without
 /// activating the app or hiding the panel when another app takes focus.
 final class QuickChatPanel: NSPanel {
+    nonisolated static let mouseTolerance: CGFloat = 3
+    private var localMouseMonitor: Any?
+    private var globalMouseMonitor: Any?
+
+    // WebKit reports CSS points from the top left. A conversation uses the
+    // entire window, while a draft has gaps between its card, chips and menus.
+    var mouseRegions: [CGPath]? {
+        didSet { if isVisible { updateMouseTracking() } }
+    }
+
+    static func mouseRegion(_ box: [CGFloat]) -> CGPath? {
+        guard box.count == 5 else { return nil }
+        let rect = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
+        // Grow each surface independently, keeping rounded corners concentric.
+        let padded = rect.insetBy(dx: -mouseTolerance, dy: -mouseTolerance)
+        let radius = min(box[4], min(rect.width, rect.height) / 2) + mouseTolerance
+        return CGPath(roundedRect: padded, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    }
+
     init() {
         super.init(
             contentRect: .zero,
@@ -18,6 +37,7 @@ final class QuickChatPanel: NSPanel {
         backgroundColor = .clear
         hasShadow = false
         hidesOnDeactivate = false
+        acceptsMouseMovedEvents = true
         isMovableByWindowBackground = false
         isReleasedWhenClosed = false
         animationBehavior = .none
@@ -25,6 +45,45 @@ final class QuickChatPanel: NSPanel {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    func acceptsMouse(at point: NSPoint) -> Bool {
+        let cssPoint = CGPoint(x: point.x, y: frame.height - point.y)
+        return mouseRegions?.contains { $0.contains(cssPoint) } ?? true
+    }
+
+    // Returning nil from an NSView hit test still consumes clicks and scrolls
+    // in this process. Let WindowServer target the app underneath directly.
+    func updateMouseRouting() {
+        let ignore = !acceptsMouse(at: mouseLocationOutsideOfEventStream)
+        if ignoresMouseEvents != ignore { ignoresMouseEvents = ignore }
+    }
+
+    func updateMouseTracking() {
+        guard mouseRegions != nil else {
+            stopMouseTracking()
+            return
+        }
+        if localMouseMonitor == nil {
+            localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+                self?.updateMouseRouting()
+                return event
+            }
+            // Once the panel is click-through, only the other app sees motion.
+            // Track incoming file drags too, but leave our own drags captured.
+            globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.mouseMoved, .leftMouseDragged, .leftMouseUp]
+            ) { [weak self] _ in self?.updateMouseRouting() }
+        }
+        updateMouseRouting()
+    }
+
+    func stopMouseTracking() {
+        if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor) }
+        if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor) }
+        localMouseMonitor = nil
+        globalMouseMonitor = nil
+        ignoresMouseEvents = false
+    }
 
     // Keep the last committed frame transparent between opens. AppKit can
     // order the panel in before Core Animation commits the new transition.

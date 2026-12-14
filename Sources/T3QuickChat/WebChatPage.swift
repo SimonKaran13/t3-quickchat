@@ -3,6 +3,11 @@ import WebKit
 /// T3 doesn't expose an embed route. Keep the nightly-specific layout hooks here.
 /// The app still owns the live editor, timeline, dialogs, asset frames and routing.
 enum WebChatPage {
+    // The first click back from the app underneath should operate the composer.
+    private final class ChatWebView: WKWebView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+
     @MainActor
     static func makeWebView(frame: NSRect, handler: WKScriptMessageHandler) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -11,7 +16,7 @@ enum WebChatPage {
         scripts.add(handler, contentWorld: .defaultClient, name: "panel")
         scripts.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd,
                                            forMainFrameOnly: true, in: .defaultClient))
-        let web = WKWebView(frame: frame, configuration: configuration)
+        let web = ChatWebView(frame: frame, configuration: configuration)
         web.underPageBackgroundColor = .clear
         // On macOS, underPageBackgroundColor only covers the overscroll area.
         if web.responds(to: NSSelectorFromString("_setDrawsBackground:")) {
@@ -265,12 +270,12 @@ enum WebChatPage {
           background: var(--quick-surface);
           color: var(--foreground);
           box-shadow: 0 1px 5px #0003;
-          opacity: 0;
-          transition: none;
+          /* A hidden clear button must also leave the native hit region.
+             ResizeObserver tracks the change when the project is hovered. */
+          display: none;
         }
         [data-quick-draft] div:has(> div > h1 [data-draft-project-trigger]):is(:hover, :focus-within) p button {
-          opacity: 1;
-          transition: opacity 100ms;
+          display: inline-flex;
         }
         [data-quick-draft] div:has(> h1 [data-draft-project-trigger]) + p button::before {
           content: '';
@@ -313,8 +318,15 @@ enum WebChatPage {
       };
       // Only grab unused space. Preserve text selection, files, menus and other
       // interactive elements, even when they are nested inside the composer.
-      function canDrag(target) {
+      function canDrag({ target, clientX, clientY }) {
         if (!target.closest('[data-chat-column]') || popup()) return false;
+        if (root.hasAttribute('data-quick-draft')) {
+          // A press just outside the card lands on a transparent spacer.
+          const card = draftRect?.card;
+          const margin = \#(QuickChatPanel.mouseTolerance);
+          if (!card || clientX < card.left - margin || clientX > card.right + margin ||
+              clientY < card.top - margin || clientY > card.bottom + margin) return false;
+        }
         if (target.closest('button, a, input, select, textarea, label, summary, [draggable="true"], ' +
                            '[role="button"], [role="slider"], [role="combobox"], [role="link"], ' +
                            '[role="menuitem"], [role="option"], [role="separator"]')) return false;
@@ -325,13 +337,13 @@ enum WebChatPage {
                !Array.from(target.childNodes).some(n => n.nodeType === Node.TEXT_NODE && n.data.trim());
       }
       window.addEventListener('pointerdown', event => {
-        if (!event.isTrusted || event.button !== 0 || event.ctrlKey || !canDrag(event.target)) return;
+        if (!event.isTrusted || event.button !== 0 || event.ctrlKey || !canDrag(event)) return;
         send('drag');
       }, true);
 
       const root = document.documentElement;
       const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-      let previous = '', stack, field, fieldHeight, draftRect, growth, lastHeight;
+      let previous = '', stack, field, fieldHeight, draftRect, growth, lastLayout;
       const update = document.createElement('button');
       update.type = 'button';
       function placeUpdate() {
@@ -403,6 +415,35 @@ enum WebChatPage {
         portal.dataset.quickSide = up ? 'above' : 'below';
       }
 
+      // Only painted surfaces should intercept events. The stack, overlay and
+      // context strip all contain transparent spacers, including between chips.
+      let surfaces = new Set();
+      function mouseRegions(host) {
+        const next = new Set([host]);
+        for (const el of stack.querySelectorAll(
+          '[data-draft-project-trigger], [data-quick-update], [data-slot="composer-context-strip"] button, ' +
+          'div:has(> h1 [data-draft-project-trigger]) + p button'
+        )) next.add(el);
+        for (const el of document.querySelectorAll(
+          '[data-slot$="-positioner"], [role="dialog"], [role="menu"], [role="listbox"], [data-slot$="-popup"]'
+        )) {
+          if (el.closest('[hidden], [data-closed], [role="tooltip"], [data-slot="tooltip-positioner"]')) continue;
+          next.add(el.closest('[data-slot$="-positioner"]') || el);
+        }
+        for (const el of surfaces) if (!next.has(el)) resize.unobserve(el);
+        const boxes = [];
+        for (const el of next) {
+          if (!surfaces.has(el)) resize.observe(el);
+          const {x, y, width, height} = el.getBoundingClientRect();
+          const style = getComputedStyle(el);
+          if (!width || !height || style.visibility === 'hidden') continue;
+          const radius = parseFloat(style.borderTopLeftRadius) || 0;
+          boxes.push([x, y, width, height, radius]);
+        }
+        surfaces = next;
+        return boxes;
+      }
+
       function layoutDraft() {
         if (!stack) return;
         const height = Math.ceil(stack.getBoundingClientRect().height + \#(WebChatPlacement.inset));
@@ -410,13 +451,15 @@ enum WebChatPage {
         const card = host.getBoundingClientRect();
         const chip = stack.querySelector('[data-draft-project-trigger]');
         const strip = stack.querySelector('[data-slot="composer-context-strip"]');
-        draftRect = { width: card.width,
+        draftRect = { card, width: card.width,
           top: chip?.getBoundingClientRect().top ?? card.top,
           bottom: strip?.getBoundingClientRect().bottom ?? card.bottom };
         placeMenu();
-        if (height !== lastHeight) {
-          lastHeight = height;
-          send({ height });
+        const layout = { height, regions: mouseRegions(host) };
+        const key = JSON.stringify(layout);
+        if (key !== lastLayout) {
+          lastLayout = key;
+          send(layout);
         }
       }
 
@@ -447,6 +490,7 @@ enum WebChatPage {
         const input = editor();
         if (next !== stack || field !== input) {
           resize.disconnect();
+          surfaces.clear();
           growth?.cancel();
           fieldHeight = undefined;
           stack = next;
@@ -475,7 +519,8 @@ enum WebChatPage {
         const ready = !!input;
         const key = draft + ':' + ready;
         if (key === previous) {
-          placeMenu();
+          if (draft) layoutDraft();
+          else placeMenu();
           return;
         }
         previous = key;
@@ -492,9 +537,12 @@ enum WebChatPage {
         }
         if (!draft) draftRect = undefined;
         send({ draft, ready });
+        lastLayout = undefined;
+        if (draft) layoutDraft();
       }
       new MutationObserver(measure).observe(document.body, {
-        subtree: true, childList: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-controls', 'data-open']
+        subtree: true, childList: true, attributes: true,
+        attributeFilter: ['aria-expanded', 'aria-controls', 'data-open', 'data-closed', 'hidden', 'data-side']
       });
       measure();
     })();
