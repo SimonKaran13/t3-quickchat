@@ -1,15 +1,14 @@
 import AppKit
-import Combine
 
 /// Only metadata is fetched on a timer. Both download and restart require
 /// separate user actions, whether initiated from the panel or the menu bar.
 @MainActor
-final class UpdateController: NSObject, ObservableObject, NSMenuItemValidation {
+final class UpdateController: NSObject, NSMenuItemValidation {
     enum Action: String {
         case download, downloading, restart
     }
 
-    @Published private(set) var action: Action?
+    private(set) var action: Action?
     private(set) var version: String?
     private var candidate: URL?
     private var timer: Timer?
@@ -134,8 +133,6 @@ final class UpdateController: NSObject, ObservableObject, NSMenuItemValidation {
     private func present(_ alert: NSAlert, install: (() throws -> Void)? = nil) {
         let previous = NSWorkspace.shared.frontmostApplication
         let panel = NSApp.keyWindow as? QuickChatPanel
-        let onResign = panel?.onResignKey
-        panel?.onResignKey = nil
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn, let install {
             do {
@@ -160,10 +157,9 @@ final class UpdateController: NSObject, ObservableObject, NSMenuItemValidation {
         }
         if previous?.processIdentifier != getpid() { previous?.activate() }
         // As with the file picker, let the previous application activate
-        // before restoring key focus and the panel's hide-on-blur behavior.
+        // before restoring key focus to the floating panel.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak panel] in
             if let panel, panel.isVisible { panel.makeKeyAndOrderFront(nil) }
-            panel?.onResignKey = onResign
         }
     }
 }

@@ -35,8 +35,7 @@ responding, save your draft before choosing **Reconnect** in the menu bar.
 ## Configure
 
 Change themes, models and projects in T3 Code. Quick Chat uses T3’s defaults.
-Older `projects`, `provider` and `model` entries in the config file are preserved
-but no longer set the initial selection.
+Quick Chat reads only the three settings below and preserves other keys when saving.
 
 Choose **Shortcut** from the menu bar or run `t3qc hotkey --ask`. For advanced
 settings select **Edit Config…** and then **Reload Config**. The file lives at
@@ -146,8 +145,9 @@ git clone https://github.com/SimonKaran13/t3-quickchat && cd t3-quickchat
 
 Needs the Xcode command line tools. For development, run `swift run`.
 
-The tests open windows and drive real scroll views, so run them in a logged-in session. They
-use Swift Testing, which needs Xcode's toolchain:
+The tests use Swift Testing and run the panel’s page script in offscreen WebKit views.
+Run them with Xcode’s toolchain in a logged-in macOS session. They work without a
+running T3 Code server.
 
 ```sh
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
@@ -158,6 +158,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 - `AppDelegate.swift` manages the menu, login item, global shortcut and CLI notifications.
 - `WebChatDelegate.swift` puts a WKWebView in a floating non-activating NSPanel and
   handles drag tracking, placement, file selection and navigation.
+- `T3App.swift` locates T3 Code and starts its local server when needed.
 - `WebChatSession.swift` creates a short-lived pairing token for the local T3 server
   and exchanges it for an HttpOnly cookie in a nonpersistent store.
 - `WebChatPage.swift` adapts T3’s layout and positions the update button and menus.

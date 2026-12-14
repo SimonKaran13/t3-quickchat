@@ -1,104 +1,52 @@
 import Foundation
 
-struct QuickChatProject: Codable, Hashable, Identifiable {
-    var name: String
-    /// Folder inside a T3 Code project, or a T3 Code project id.
-    var path: String
+/// Only the shortcut and local T3 installation belong to Quick Chat. Preserve
+/// other JSON keys when changing the shortcut without interpreting them.
+struct QuickChatConfig {
+    private var values: [String: Any]
 
-    var id: String { path }
-
-    /// The value passed to `t3 thread start <project>`.
-    var cliTarget: String { (path as NSString).expandingTildeInPath }
-}
-
-struct QuickChatConfig: Codable {
-    /// Path to the `t3` CLI. Defaults to the launcher T3 Code installs in ~/.t3/bin.
-    var t3Path: String
-    /// Global shortcut, e.g. "option+space", "cmd+shift+space", "ctrl+option+k".
-    var hotkey: String
-    /// Projects offered in the picker. The first one is the default.
-    var projects: [QuickChatProject]
-    /// Optional provider instance + model for new threads (both or neither).
-    var provider: String?
-    var model: String?
-    /// The desktop app that "Open in T3 Code" hands thread links to.
-    var t3AppName: String
-
-    static let defaultT3Path = "~/.t3/bin/t3"
-
-    static let fallback = QuickChatConfig(
-        t3Path: defaultT3Path,
-        hotkey: "option+space",
-        projects: [QuickChatProject(name: "No project", path: "~/.t3/scratch")],
-        provider: nil,
-        model: nil,
-        t3AppName: QuickChatConfig.detectT3AppName()
-    )
-
-    init(t3Path: String, hotkey: String, projects: [QuickChatProject], provider: String?, model: String?, t3AppName: String) {
-        self.t3Path = t3Path
-        self.hotkey = hotkey
-        self.projects = projects
-        self.provider = provider
-        self.model = model
-        self.t3AppName = t3AppName
+    var hotkey: String {
+        get { values["hotkey"] as? String ?? "option+space" }
+        set { values["hotkey"] = newValue }
     }
+    var t3Path: String { values["t3Path"] as? String ?? "~/.t3/bin/t3" }
+    var t3AppName: String { values["t3AppName"] as? String ?? Self.defaultAppName }
 
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let fallback = QuickChatConfig.fallback
-        t3Path = try c.decodeIfPresent(String.self, forKey: .t3Path) ?? fallback.t3Path
-        hotkey = try c.decodeIfPresent(String.self, forKey: .hotkey) ?? fallback.hotkey
-        let decodedProjects = try c.decodeIfPresent([QuickChatProject].self, forKey: .projects) ?? []
-        projects = decodedProjects.isEmpty ? fallback.projects : decodedProjects
-        provider = try c.decodeIfPresent(String.self, forKey: .provider)
-        model = try c.decodeIfPresent(String.self, forKey: .model)
-        t3AppName = try c.decodeIfPresent(String.self, forKey: .t3AppName) ?? fallback.t3AppName
-    }
-
-    static var directory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/t3-quickchat", isDirectory: true)
-    }
-
-    static var fileURL: URL { directory.appendingPathComponent("config.json") }
-
+    private static let defaultAppName = ["T3 Code", "T3 Code (Nightly)"]
+        .first { T3App.url(named: $0) != nil } ?? "T3 Code"
+    static let fallback = QuickChatConfig(values: [:])
+    static let fileURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".config/t3-quickchat/config.json")
     static var exists: Bool { FileManager.default.fileExists(atPath: fileURL.path) }
 
-    /// Loads the config, writing the defaults on first run so there's a file to edit.
-    static func load() -> QuickChatConfig {
-        let url = fileURL
-        if let data = try? Data(contentsOf: url) {
-            do {
-                return try JSONDecoder().decode(QuickChatConfig.self, from: data)
-            } catch {
-                NSLog("t3-quickchat: couldn't parse \(url.path): \(error). Using defaults.")
-                return fallback
-            }
+    static func load(from url: URL = fileURL) -> QuickChatConfig {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            fallback.save(to: url)
+            return fallback
         }
-        fallback.save()
-        return fallback
+        do {
+            let data = try Data(contentsOf: url)
+            guard let values = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw CocoaError(.propertyListReadCorrupt)
+            }
+            return QuickChatConfig(values: values)
+        } catch {
+            NSLog("t3-quickchat: couldn't read \(url.path): \(error). Using defaults.")
+            return fallback
+        }
     }
 
-    func save() {
+    func save(to url: URL = fileURL) {
         do {
-            try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            try encoder.encode(self).write(to: Self.fileURL, options: .atomic)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var settings = values
+            settings["hotkey"] = hotkey
+            settings["t3Path"] = t3Path
+            settings["t3AppName"] = t3AppName
+            let data = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            try data.write(to: url, options: .atomic)
         } catch {
             NSLog("t3-quickchat: couldn't write config: \(error)")
         }
-    }
-
-    private static func detectT3AppName() -> String {
-        let candidates = ["T3 Code", "T3 Code (Nightly)"]
-        let dirs = ["/Applications", ("~/Applications" as NSString).expandingTildeInPath]
-        for name in candidates {
-            for dir in dirs where FileManager.default.fileExists(atPath: "\(dir)/\(name).app") {
-                return name
-            }
-        }
-        return "T3 Code"
     }
 }

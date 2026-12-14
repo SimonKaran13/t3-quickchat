@@ -1,7 +1,27 @@
+import WebKit
+
 /// T3 doesn't expose an embed route. Keep the nightly-specific layout hooks here.
 /// The app still owns the live editor, timeline, dialogs, asset frames and routing.
 enum WebChatPage {
-    static let script = #"""
+    @MainActor
+    static func makeWebView(frame: NSRect, handler: WKScriptMessageHandler) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let scripts = configuration.userContentController
+        scripts.add(handler, contentWorld: .defaultClient, name: "panel")
+        scripts.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd,
+                                           forMainFrameOnly: true, in: .defaultClient))
+        let web = WKWebView(frame: frame, configuration: configuration)
+        web.underPageBackgroundColor = .clear
+        // On macOS, underPageBackgroundColor only covers the overscroll area.
+        if web.responds(to: NSSelectorFromString("_setDrawsBackground:")) {
+            web.setValue(false, forKey: "drawsBackground")
+        }
+        web.autoresizingMask = [.width, .height]
+        return web
+    }
+
+    private static let script = #"""
     (() => {
       const style = document.createElement('style');
       style.textContent = `
@@ -118,7 +138,7 @@ enum WebChatPage {
         }
         [data-quick-draft] [data-chat-composer-overlay] {
           justify-content: flex-start;
-          padding: 0 0 8px;
+          padding: 0 0 \#(WebChatPlacement.inset)px;
           --quick-surface: var(--card);
           --quick-shadow: 0 2px 6px #0002, 0 6px 20px #0002;
         }
@@ -127,12 +147,20 @@ enum WebChatPage {
         [data-quick-draft] [data-chat-composer-overlay]::before {
           content: "";
           flex: 0 1 var(--quick-top, 420px);
-          min-height: 52px;
+          min-height: \#(WebChatPlacement.minimumTop)px;
         }
         [data-quick-draft] .chat-composer-lane {
           flex: none;
           margin-top: 0;
-          padding-inline: clamp(16px, (100vw - 560px) / 2, 50px) !important;
+          /* Redistribute the transparent gutters without resizing the editor. */
+          --quick-gutter: clamp(16px, (100vw - 560px) / 2, 50px);
+          padding-left: calc(var(--quick-gutter) + var(--quick-shift, 0px)) !important;
+          padding-right: calc(var(--quick-gutter) - var(--quick-shift, 0px)) !important;
+        }
+        /* The panel already respects the Dock. T3's page spacer would add
+           another 16–20px below the floating footer. */
+        [data-quick-draft] [data-chat-composer-stack] [class*="safe-area-inset-bottom"]:empty:last-child {
+          display: none !important;
         }
         [data-quick-draft] [data-slot="composer-host"] {
           background: var(--quick-surface);
@@ -265,11 +293,13 @@ enum WebChatPage {
       document.head.append(style);
       const send = value => window.webkit.messageHandlers.panel.postMessage(value);
       const editor = () => document.querySelector('[data-testid="composer-editor"]');
-      const popup = () => document.querySelector(
-        '[data-popup-open], [role="dialog"][data-open], [role="menu"][data-open], ' +
-        '[role="listbox"]:not([hidden], [data-closed], [data-closed] *), [data-slot="popover-popup"][data-open], ' +
-        '[data-chat-composer-form] [aria-expanded="true"]'
-      );
+      // The model picker can stay mounted after closing, with its nested
+      // search input still marked data-popup-open. Ignore the whole closed tree.
+      const popup = () => document.querySelector(`
+        :is([data-popup-open], [role="dialog"][data-open], [role="menu"][data-open],
+            [role="listbox"], [data-slot="popover-popup"][data-open],
+            [data-chat-composer-form] [aria-expanded="true"]):not([hidden], [hidden] *, [data-closed], [data-closed] *)
+      `);
       window.focusComposer = () => {
         if (!popup()) editor()?.focus({ preventScroll: true });
       };
@@ -333,8 +363,9 @@ enum WebChatPage {
           : '');
         placeUpdate();
       };
-      window.positionComposer = top => {
+      window.positionComposer = (top, shift = 0) => {
         root.style.setProperty('--quick-top', top + 'px');
+        root.style.setProperty('--quick-shift', shift + 'px');
         if (root.hasAttribute('data-quick-draft')) layoutDraft();
       };
 
@@ -374,7 +405,7 @@ enum WebChatPage {
 
       function layoutDraft() {
         if (!stack) return;
-        const height = Math.ceil(stack.getBoundingClientRect().height + 8);
+        const height = Math.ceil(stack.getBoundingClientRect().height + \#(WebChatPlacement.inset));
         const host = stack.querySelector('[data-slot="composer-host"]') || stack;
         const card = host.getBoundingClientRect();
         const chip = stack.querySelector('[data-draft-project-trigger]');
