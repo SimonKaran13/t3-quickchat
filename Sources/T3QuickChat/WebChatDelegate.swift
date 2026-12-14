@@ -308,7 +308,12 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
             let config = WKSnapshotConfiguration()
             config.afterScreenUpdates = false
             let image = try? await web.takeSnapshot(configuration: config)
-            guard !Task.isCancelled, panel.isVisible, isDraft else { return }
+            guard !Task.isCancelled, panel.isVisible else { return }
+            // Sending during the snapshot expands the draft into the full viewport.
+            guard isDraft else {
+                panel.setFrameOrigin(next.origin)
+                return
+            }
             let cover = NSImageView(frame: web.frame.offsetBy(dx: panel.frame.minX - next.origin.x,
                                                              dy: panel.frame.minY - next.origin.y))
             if let image {
