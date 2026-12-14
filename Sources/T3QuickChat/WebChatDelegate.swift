@@ -82,6 +82,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
     }
 
     func stop() {
+        panel.stopMouseTracking()
         stopDragDisplayLink()
         let session = session
         let done = DispatchSemaphore(value: 0)
@@ -108,6 +109,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
             if pendingReveal != nil { web.alphaValue = 0 }
             pendingReveal = nil
             panel.orderOut(nil)
+            panel.stopMouseTracking()
             panel.resetEntrance()
             if let dragCover {
                 dragCover.removeFromSuperview()
@@ -136,6 +138,8 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         // Order in immediately so WebKit can paint and accept typing. The
         // common case (same layout, different screen origin) needs no wait.
         panel.hasShadow = ready && !isDraft
+        if !notice.isHidden { panel.mouseRegions = [noticeRegion] }
+        panel.updateMouseTracking()
         let waitForLayout = ready && (needsLayout || web.alphaValue == 0)
         if waitForLayout { revealAfterLayout() }
         panel.makeKeyAndOrderFront(nil)
@@ -179,7 +183,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         case .leftMouseDown:
             stopDragDisplayLink()
             drag = nil
-            guard event.window === panel else { return event }
+            guard event.window === panel, panel.acceptsMouse(at: event.locationInWindow) else { return event }
             let option = event.modifierFlags.contains(.option)
             let start = panel.convertPoint(toScreen: event.locationInWindow)
             // WebKit will authorize a normal drag only on non-interactive space.
@@ -209,7 +213,10 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
 
     private func endDrag(at point: NSPoint) {
         stopDragDisplayLink()
-        defer { drag = nil }
+        defer {
+            drag = nil
+            if panel.isVisible { panel.updateMouseRouting() }
+        }
         guard drag?.allowed == true, panel.isVisible else { return }
         trackDrag(at: point)
         if drag?.moved == true { finishDrag(at: point) }
@@ -371,12 +378,20 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         }
     }
 
+    private var noticeRegion: CGPath {
+        let box = notice.frame
+        return CGPath(roundedRect: CGRect(x: box.minX, y: panel.frame.height - box.maxY,
+                                         width: box.width, height: box.height),
+                      cornerWidth: 12, cornerHeight: 12, transform: nil)
+    }
+
     private func showNotice(_ message: String) {
         loadTimeout?.cancel()
         pendingReveal = nil
         origin = nil
         notice.stringValue = message
         notice.isHidden = false
+        panel.mouseRegions = [noticeRegion]
         web.isHidden = true
         ready = false
         if panel.isVisible { panel.contentView?.alphaValue = 1 }
@@ -437,6 +452,9 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         guard let state = message.body as? [String: Any] else { return }
         if let height = state["height"] as? CGFloat, height > 0 {
             draftHeight = height
+            if ready, isDraft, let boxes = state["regions"] as? [[CGFloat]] {
+                panel.mouseRegions = boxes.compactMap(QuickChatPanel.mouseRegion)
+            }
             return
         }
         guard let draft = state["draft"] as? Bool else { return }
@@ -446,6 +464,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         ready = state["ready"] as? Bool == true
         if ready {
             loadTimeout?.cancel()
+            panel.mouseRegions = isDraft ? [] : nil
             panel.hasShadow = !isDraft
             refreshUpdateButton()
             if !notice.isHidden && panel.isVisible {

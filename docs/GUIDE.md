@@ -12,13 +12,15 @@ Everything the [README](../README.md) leaves out.
 | ⌘N | New chat |
 | ⌘O | Open the thread in T3 Code |
 | Esc | Close a T3 menu |
-| ⌥ + drag | Move the panel from anywhere, including over text and buttons |
+| ⌥ + drag | Move the panel from anywhere on it, including over text and buttons |
 | ⌘V | Paste into T3’s composer |
 
 Quick Chat opens near your pointer and stays visible when you switch apps. Use your
 shortcut again or choose **Toggle Quick Chat** in the menu bar to hide it.
 Drag the empty editor, a gap between controls or blank space in the chat to move it.
-Regular drags on text select it.
+Regular drags on text select it. In a new draft, the composer, chips and menus have a
+3-point margin to make their edges easier to target. Beyond that margin, clicks,
+drags and scrolling pass through transparent areas to the app underneath.
 
 The panel loads the running local T3 Code web client. Click the chip above
 the composer to change projects. Hover over the chip and click **×** to
