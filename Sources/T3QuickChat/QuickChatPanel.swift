@@ -8,8 +8,8 @@ final class QuickChatPanel: NSPanel {
     private var localMouseMonitor: Any?
     private var globalMouseMonitor: Any?
 
-    // WebKit reports CSS points from the top left. A conversation uses the
-    // entire window, while a draft has gaps between its card, chips and menus.
+    // WebKit reports visible cards, chips and menus from the top left.
+    // Leave the unused part of the canvas click-through as the chat grows.
     var mouseRegions: [CGPath]? {
         didSet { if isVisible { updateMouseTracking() } }
     }

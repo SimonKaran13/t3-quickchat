@@ -316,7 +316,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
             config.afterScreenUpdates = false
             let image = try? await web.takeSnapshot(configuration: config)
             guard !Task.isCancelled, panel.isVisible else { return }
-            // Sending during the snapshot expands the draft into the full viewport.
+            // Sending during the snapshot switches to conversation layout.
             guard isDraft else {
                 panel.setFrameOrigin(next.origin)
                 return
@@ -450,10 +450,11 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
             return
         }
         guard let state = message.body as? [String: Any] else { return }
-        if let height = state["height"] as? CGFloat, height > 0 {
-            draftHeight = height
-            if ready, isDraft, let boxes = state["regions"] as? [[CGFloat]] {
-                panel.mouseRegions = boxes.compactMap(QuickChatPanel.mouseRegion)
+        if let boxes = state["regions"] as? [[CGFloat]] {
+            if let height = state["height"] as? CGFloat, height > 0 { draftHeight = height }
+            if ready {
+                panel.mouseRegions = boxes.isEmpty && !isDraft ? nil : boxes.compactMap(QuickChatPanel.mouseRegion)
+                if !isDraft && state["moving"] as? Bool == false { panel.invalidateShadow() }
             }
             return
         }

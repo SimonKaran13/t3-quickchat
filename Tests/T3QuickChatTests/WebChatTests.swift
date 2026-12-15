@@ -32,6 +32,8 @@ struct WebChatTests {
         var updateRequested = false
         var presses = 0
         var drags = 0
+        var settledHeight: CGFloat?
+        var maximumChatHeight: CGFloat = 0
         weak var panel: QuickChatPanel?
 
         func makeWebView() -> WKWebView {
@@ -43,7 +45,13 @@ struct WebChatTests {
             if message.body as? String == "drag" { drags += 1 }
             if message.body as? String == "quickUpdate" { updateRequested = true }
             if let state = message.body as? [String: Any], let boxes = state["regions"] as? [[CGFloat]] {
-                panel?.mouseRegions = boxes.compactMap(QuickChatPanel.mouseRegion)
+                panel?.mouseRegions = boxes.isEmpty && modes.last == false ? nil : boxes.compactMap(QuickChatPanel.mouseRegion)
+                if modes.last == false {
+                    maximumChatHeight = max(maximumChatHeight, boxes.first?[3] ?? 660)
+                }
+                if state["moving"] as? Bool == false, let height = boxes.first?[3] {
+                    settledHeight = height
+                }
             }
             if let state = message.body as? [String: Any], state["ready"] as? Bool == true {
                 if let draft = state["draft"] as? Bool { modes.append(draft) }
@@ -333,6 +341,118 @@ struct WebChatTests {
         #expect(aboveCheckout as? Bool == true)
         let background = try await web.evaluateJavaScript("getComputedStyle(document.querySelector('[data-workspace-area]')).backgroundColor")
         #expect(background as? String == "rgb(0, 0, 0)")
+    }
+
+    @MainActor
+    @Test func conversationFitsTheListAndGrowsFromTheDraft() async throws {
+        _ = NSApplication.shared
+        let messages = Messages()
+        let web = messages.makeWebView()
+        let panel = QuickChatPanel()
+        panel.setContentSize(web.frame.size)
+        panel.contentView = web
+        defer { panel.close() }
+        messages.panel = panel
+        web.loadHTMLString("""
+            <style>
+              body { margin: 0 }
+              main, [data-chat-column], .messages-timeline-scroll { height: 100vh }
+              .messages-timeline-scroll { overflow: auto }
+              [data-chat-composer-overlay] { position: absolute; bottom: 0; width: 100%; padding-top: 20px }
+              [data-quick-draft] [data-chat-composer-overlay] { top: 420px; bottom: auto }
+              [data-chat-composer-stack] { height: 120px }
+            </style>
+            <main data-slot="sidebar-inset"><div data-chat-column>
+              <div data-workspace-area="conversation"></div>
+              <div data-chat-composer-overlay><div data-chat-composer-stack>
+                <div data-testid="composer-editor" contenteditable="true"></div>
+              </div></div>
+            </div></main>
+            """, baseURL: URL(string: "http://localhost/draft/test"))
+        try await messages.waitFor { messages.modes == [true] && panel.mouseRegions?.count == 1 }
+        _ = try await web.evaluateJavaScript("""
+            document.querySelector('[data-workspace-area]').innerHTML = `
+              <div class="messages-timeline-scroll">
+                <div class="legend-list-content-container" style="min-height:100%">
+                  <div style="height:24px"></div>
+                  <div data-timeline-root style="height:90px"></div>
+                  <div><div><div id="status"></div><div class="relative min-h-4 overflow-clip">
+                    <div id="inset" aria-hidden="true" style="height:140px"></div>
+                    <div aria-hidden="true" style="height:16px"></div>
+                  </div></div></div>
+                </div>
+              </div>`;
+            """)
+        func captures(_ y: CGFloat) -> Bool {
+            panel.acceptsMouse(at: NSPoint(x: 330, y: panel.frame.height - y))
+        }
+        func checkBounds(top: Int, bottom: Int) async throws {
+            let bounds = try await web.evaluateJavaScript("""
+                [document.querySelector('.messages-timeline-scroll').getBoundingClientRect().top,
+                 document.querySelector('[data-chat-composer-stack]').getBoundingClientRect().bottom,
+                 document.querySelector('.messages-timeline-scroll').clientHeight]
+                """)
+            #expect(bounds as? [Int] == [top, bottom, 660])
+        }
+        try await messages.waitFor { messages.settledHeight == 270 }
+        #expect(messages.modes == [true, false])
+        #expect(captures(282) && !captures(278))
+        try await checkBounds(top: 282, bottom: 552)
+        #expect(!captures(600))
+        _ = try await web.evaluateJavaScript("""
+            document.body.insertAdjacentHTML('beforeend',
+                '<div role="menu" style="position:absolute;top:80px;width:500px;height:120px"></div>')
+            """)
+        try await messages.waitFor { captures(140) }
+        // After the server acknowledges a send, T3 anchors the user row at
+        // the top. Its padding shrinks while the work rows grow.
+        _ = try await web.evaluateJavaScript("""
+            document.querySelector('[role=menu]').remove();
+            document.querySelector('#inset').style.height = '0px';
+            document.querySelector('#status').style.height = '48px';
+            document.querySelector('.legend-list-content-container').style.paddingBottom = '482px';
+            """)
+        try await messages.waitFor { messages.settledHeight == 318 }
+        try await checkBounds(top: 234, bottom: 552)
+        #expect(messages.maximumChatHeight == 318)
+        _ = try await web.evaluateJavaScript("""
+            document.querySelector('#status').style.height = '0px';
+            document.querySelector('.legend-list-content-container').style.paddingBottom = '458px';
+            document.querySelector('[data-timeline-root]').insertAdjacentHTML('afterend',
+                '<div id="reply" style="height:72px"></div>')
+            """)
+        try await messages.waitFor { messages.settledHeight == 342 }
+        #expect(!captures(140) && captures(210) && !captures(206))
+        try await checkBounds(top: 210, bottom: 552)
+        #expect(messages.maximumChatHeight == 342)
+        // Growing an existing reply only changes its dimensions, with no DOM insertion.
+        _ = try await web.evaluateJavaScript("""
+            document.querySelector('#reply').style.height = '320px';
+            document.querySelector('.legend-list-content-container').style.paddingBottom = '210px'
+            """)
+        try await messages.waitFor { messages.settledHeight == 590 }
+        #expect(captures(10) && captures(590) && !captures(594))
+        try await checkBounds(top: 0, bottom: 590)
+        _ = try await web.evaluateJavaScript("""
+            const list = document.querySelector('.legend-list-content-container');
+            list.style.paddingBottom = '0px';
+            list.insertAdjacentHTML('beforeend', '<div aria-hidden="true" style="height:140px"></div>');
+            document.querySelector('#reply').style.height = '900px'
+            """)
+        try await messages.waitFor { captures(650) }
+        try await checkBounds(top: 0, bottom: 660)
+        let scroll = try await web.evaluateJavaScript("""
+            (() => {
+              const view = document.querySelector('.messages-timeline-scroll');
+              view.scrollTop = 100;
+              return [view.scrollTop, view.scrollHeight];
+            })()
+            """)
+        #expect(scroll as? [Int] == [100, 1170])
+        _ = try await web.evaluateJavaScript("document.querySelector('[data-workspace-area]').replaceChildren()")
+        try await messages.waitFor { messages.modes == [true, false, true] && !captures(10) }
+        #expect(captures(470))
+        #expect(!captures(650))
     }
 
     @MainActor

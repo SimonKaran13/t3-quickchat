@@ -101,8 +101,35 @@ enum WebChatPage {
         [data-quick-draft] [data-slot="sidebar-inset"] {
           background: transparent !important;
         }
+        /* During a turn LegendList pads the list to keep the newest user
+           message at the top. That space isn't part of the conversation. */
+        .messages-timeline-scroll > .legend-list-content-container {
+          min-height: 0 !important;
+          padding-bottom: 0 !important;
+        }
+        /* Anchoring also moves the composer inset out of T3's footer into
+           the padding and a trailing spacer. Keep it in the footer throughout. */
+        .legend-list-content-container > [aria-hidden="true"]:empty:last-child {
+          display: none !important;
+        }
+        .legend-list-content-container > div > div > .overflow-clip >
+            [aria-hidden="true"][style]:nth-last-child(2) {
+          min-height: var(--quick-composer-inset);
+        }
+        /* Keep the scroll viewport at its full size so the virtualizer never
+           has to relayout or adjust scrollTop on animation frames. */
+        [data-quick-compact] [data-slot="sidebar-inset"] {
+          clip-path: inset(var(--quick-start) 0 var(--quick-end) round 18px);
+        }
+        [data-quick-compact] [data-chat-column] { overflow: clip }
+        [data-quick-compact] :is([data-workspace-area="conversation"], .chat-banner-lane) {
+          translate: 0 var(--quick-start);
+        }
+        [data-quick-compact] [data-chat-composer-overlay] {
+          translate: 0 calc(-1 * var(--quick-end));
+        }
         /* Translucent popups otherwise show the controls and desktop through their text. */
-        [data-quick-draft] .dropdown-glass { background: var(--card) !important }
+        :is([data-quick-draft], [data-quick-compact]) .dropdown-glass { background: var(--card) !important }
         /* Place the outer portal instantly. Animate only its contents, so a
            collision flip never sweeps a menu through the editor. */
         [data-quick-side] {
@@ -419,11 +446,14 @@ enum WebChatPage {
       // context strip all contain transparent spacers, including between chips.
       let surfaces = new Set();
       function mouseRegions(host) {
-        const next = new Set([host]);
-        for (const el of stack.querySelectorAll(
-          '[data-draft-project-trigger], [data-quick-update], [data-slot="composer-context-strip"] button, ' +
-          'div:has(> h1 [data-draft-project-trigger]) + p button'
-        )) next.add(el);
+        const next = new Set();
+        if (host) {
+          next.add(host);
+          for (const el of stack.querySelectorAll(
+            '[data-draft-project-trigger], [data-quick-update], [data-slot="composer-context-strip"] button, ' +
+            'div:has(> h1 [data-draft-project-trigger]) + p button'
+          )) next.add(el);
+        }
         for (const el of document.querySelectorAll(
           '[data-slot$="-positioner"], [role="dialog"], [role="menu"], [role="listbox"], [data-slot$="-popup"]'
         )) {
@@ -455,7 +485,10 @@ enum WebChatPage {
           top: chip?.getBoundingClientRect().top ?? card.top,
           bottom: strip?.getBoundingClientRect().bottom ?? card.bottom };
         placeMenu();
-        const layout = { height, regions: mouseRegions(host) };
+        reportLayout({ height, regions: mouseRegions(host) });
+      }
+
+      function reportLayout(layout) {
         const key = JSON.stringify(layout);
         if (key !== lastLayout) {
           lastLayout = key;
@@ -463,8 +496,103 @@ enum WebChatPage {
         }
       }
 
+      let list, bottomGap = 0, height = 0, target = 0, speed = 0, frame = 0, lastTime;
+      let portals = [];
+      function paintConversation() {
+        // Anchor at the draft's lower edge until the chat reaches the top.
+        const end = Math.min(innerHeight - height, bottomGap);
+        const start = innerHeight - height - end;
+        root.toggleAttribute('data-quick-compact', height < innerHeight);
+        root.style.setProperty('--quick-start', start + 'px');
+        root.style.setProperty('--quick-end', end + 'px');
+        const regions = height < innerHeight ? [[0, start, innerWidth, height, 18], ...portals] : [];
+        reportLayout({ regions, moving: !!frame });
+      }
+
+      function advance(now) {
+        // A critically damped spring keeps its velocity when another line
+        // arrives mid-flight. Settle within a pixel in about 160ms.
+        const dt = Math.max(0, now - lastTime) / 1000;
+        lastTime = now;
+        const distance = height - target;
+        const frequency = 48;
+        const rate = speed + frequency * distance;
+        const decay = Math.exp(-frequency * dt);
+        height = target + (distance + rate * dt) * decay;
+        speed = (speed - frequency * rate * dt) * decay;
+        if (Math.abs(height - target) < .25 && Math.abs(speed) < 12) {
+          height = target;
+          speed = frame = 0;
+        } else {
+          frame = requestAnimationFrame(advance);
+        }
+        paintConversation();
+      }
+
+      function fitConversation() {
+        if (!list?.isConnected || !stack) return;
+        const overlay = stack.closest('[data-chat-composer-overlay]');
+        const inset = stack.offsetHeight + (overlay ? parseFloat(getComputedStyle(overlay).paddingTop) : 0);
+        list.style.setProperty('--quick-composer-inset', inset + 'px');
+        // Read layout pixels, independent of fractional translations in flight.
+        target = Math.min(innerHeight, Math.max(list.offsetHeight, stack.offsetHeight + 24));
+        if (!height || height > innerHeight || reduced.matches || document.hidden) {
+          cancelAnimationFrame(frame);
+          speed = frame = 0;
+          height = target;
+          paintConversation();
+        } else if (target !== height && !frame) {
+          lastTime = performance.now();
+          frame = requestAnimationFrame(advance);
+        }
+      }
+      function resetConversation() {
+        if (list) resize.unobserve(list);
+        list = undefined;
+        cancelAnimationFrame(frame);
+        frame = height = speed = bottomGap = 0;
+        portals = [];
+        root.removeAttribute('data-quick-compact');
+      }
+      function layoutConversation() {
+        if (draftRect) {
+          bottomGap = Math.max(0, innerHeight - draftRect.bottom - 12);
+          height = innerHeight - bottomGap - Math.max(0, draftRect.top - 12);
+          if (!reduced.matches && !document.hidden) {
+            document.body.animate([{ opacity: .5 }, { opacity: 1 }], { duration: 110, easing: 'ease-out' });
+          }
+          draftRect = undefined;
+          paintConversation();
+        }
+        placeMenu();
+        if (!list?.isConnected) {
+          if (list) resize.unobserve(list);
+          list = document.querySelector('.messages-timeline-scroll > .legend-list-content-container');
+          if (!list) {
+            // Fall back to the full client if T3 uses a different timeline.
+            if (height && document.querySelector('[data-timeline-root]')) {
+              resetConversation();
+              reportLayout({ regions: [], moving: false });
+            }
+            return;
+          }
+          resize.observe(list, { box: 'border-box' });
+          fitConversation();
+        }
+        if (height < innerHeight) {
+          portals = mouseRegions();
+          paintConversation();
+        }
+      }
+      window.addEventListener('resize', fitConversation);
+      document.addEventListener('visibilitychange', fitConversation);
+
       const resize = new ResizeObserver(entries => {
-        if (!root.hasAttribute('data-quick-draft')) return;
+        if (!root.hasAttribute('data-quick-draft')) {
+          fitConversation();
+          if (stack && height < innerHeight) layoutConversation();
+          return;
+        }
         for (const entry of entries) {
           if (entry.target !== field) continue;
           const height = entry.borderBoxSize[0].blockSize;
@@ -490,6 +618,7 @@ enum WebChatPage {
         const input = editor();
         if (next !== stack || field !== input) {
           resize.disconnect();
+          list = undefined;
           surfaces.clear();
           growth?.cancel();
           fieldHeight = undefined;
@@ -503,6 +632,7 @@ enum WebChatPage {
           // on the home screen. It has no editor until the user chooses one.
           if (previous !== 'home' && document.querySelector('[data-workspace-area="home"]')) {
             previous = 'home';
+            resetConversation();
             root.removeAttribute('data-quick-draft');
             draftRect = undefined;
             send({ draft: false, ready: true });
@@ -518,27 +648,15 @@ enum WebChatPage {
         if (clear && !clear.title) clear.title = clear.textContent;
         const ready = !!input;
         const key = draft + ':' + ready;
-        if (key === previous) {
-          if (draft) layoutDraft();
-          else placeMenu();
-          return;
+        if (key !== previous) {
+          previous = key;
+          root.toggleAttribute('data-quick-draft', draft);
+          if (draft) resetConversation();
+          send({ draft, ready });
+          lastLayout = undefined;
         }
-        previous = key;
-        const expand = !draft && root.hasAttribute('data-quick-draft') && draftRect;
-        root.toggleAttribute('data-quick-draft', draft);
-        if (expand && !reduced.matches && !document.hidden) {
-          // Keep the entire first message and the new toolbar visible during
-          // the reveal. A growing clip can slice through both on a slow frame.
-          const origin = '50% ' + (draftRect.top + draftRect.bottom) / 2 + 'px';
-          document.body.animate([
-            { transformOrigin: origin, scale: '.965', opacity: .35 },
-            { transformOrigin: origin, scale: '1', opacity: 1 }
-          ], { duration: 145, easing: 'cubic-bezier(.2,.8,.2,1)' });
-        }
-        if (!draft) draftRect = undefined;
-        send({ draft, ready });
-        lastLayout = undefined;
         if (draft) layoutDraft();
+        else layoutConversation();
       }
       new MutationObserver(measure).observe(document.body, {
         subtree: true, childList: true, attributes: true,
