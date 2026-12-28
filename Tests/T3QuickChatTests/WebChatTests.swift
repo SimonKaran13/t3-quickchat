@@ -31,6 +31,7 @@ struct WebChatTests {
         var modes: [Bool] = []
         var updateRequested = false
         var presses = 0
+        var releases = 0
         var drags = 0
         var settledHeight: CGFloat?
         var maximumChatHeight: CGFloat = 0
@@ -42,6 +43,7 @@ struct WebChatTests {
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             if message.body as? String == "pressed" { presses += 1 }
+            if message.body as? String == "released" { releases += 1 }
             if message.body as? String == "drag" { drags += 1 }
             if message.body as? String == "quickUpdate" { updateRequested = true }
             if let state = message.body as? [String: Any], let boxes = state["regions"] as? [[CGFloat]] {
@@ -148,6 +150,55 @@ struct WebChatTests {
         _ = try await web.evaluateJavaScript("document.querySelector('[contenteditable]').textContent = 'Select this text'")
         try await press("[contenteditable]")
         #expect(messages.drags == 3)
+    }
+
+    @MainActor
+    @Test func fastDragFromGapDoesNotSelectTextButTranscriptRemainsSelectable() async throws {
+        _ = NSApplication.shared
+        let messages = Messages()
+        let web = messages.makeWebView()
+        let panel = QuickChatPanel()
+        panel.setContentSize(web.frame.size)
+        panel.contentView = web
+        defer { panel.close() }
+        web.configuration.userContentController.addUserScript(WKUserScript(
+            source: "window.addEventListener('pointerup', () => webkit.messageHandlers.panel.postMessage('released'), true)",
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        web.loadHTMLString("""
+            <main data-chat-column style="font:18px monospace">
+              <p>Selectable text in a conversation.</p>
+              <p>Another paragraph above the composer.</p>
+              <div data-chat-composer-stack><div data-chat-composer-surface style="height:100px">
+                <div data-testid="composer-editor" contenteditable="true"></div>
+              </div></div>
+            </main>
+            """, baseURL: URL(string: "http://localhost/chat/test"))
+        try await messages.waitFor { messages.modes == [false] }
+        func swipe(from selector: String) async throws -> String {
+            let count = messages.releases
+            let y = try await web.evaluateJavaScript("document.querySelector('\(selector)').getBoundingClientRect().bottom - 8")
+            let start = NSPoint(x: 220, y: web.frame.height - (try #require(y as? CGFloat)))
+            let end = NSPoint(x: 14, y: web.frame.height - 27)
+            // Send the entire gesture without waiting for the native drag message.
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: type == .leftMouseDown ? start : end,
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                switch type {
+                case .leftMouseDown: web.mouseDown(with: event)
+                case .leftMouseDragged: web.mouseDragged(with: event)
+                default: web.mouseUp(with: event)
+                }
+            }
+            try await messages.waitFor { messages.releases > count }
+            return try await web.evaluateJavaScript("getSelection().toString()") as? String ?? ""
+        }
+        let gapSelection = try await swipe(from: "[data-chat-composer-surface]")
+        #expect(messages.drags == 1)
+        #expect(gapSelection.isEmpty)
+        let textSelection = try await swipe(from: "p:last-of-type")
+        #expect(messages.drags == 1)
+        #expect(!textSelection.isEmpty)
     }
 
     @MainActor
@@ -659,6 +710,29 @@ struct WebChatTests {
             let tracked = drag.trackingOrigin(at: NSPoint(x: x, y: 420))
             let origin = try #require(tracked)
             #expect(origin.x == CGFloat(x - 330))
+        }
+    }
+
+    @Test(arguments: [168, 236, 560])
+    func conversationReachesBothEdgesWithoutJumpingOnRelease(height: CGFloat) throws {
+        let screen = NSRect(x: -1512, y: 50, width: 1512, height: 930)
+        let bounds = WebChatPlacement.bounds(in: screen)
+        var frame = NSRect(x: -1086, y: 170, width: 660, height: 660)
+        var card = NSRect(x: 110, y: 80, width: 440, height: height)
+        for dy: CGFloat in [1200, -1200, 100, 1200, -50] {
+            let start = NSPoint(x: frame.midX, y: frame.minY + card.minY + 24)
+            var drag = WebChatDrag(start: start, frame: frame, composerTop: nil, option: false,
+                                   allowed: true, desktop: screen, chatWidth: card.width, conversationCard: card)
+            let point = NSPoint(x: start.x, y: start.y + dy)
+            let tracking = drag.trackingOrigin(at: point)
+            let tracked = try #require(tracking)
+            let release = try #require(drag.releasePosition(at: point, in: screen))
+            let bottom = tracked.y + card.minY
+            #expect(bottom == min(max(start.y - 24 + dy, bounds.minY), bounds.maxY - height))
+            frame.origin = release.origin
+            card.origin.y = release.bottomGap ?? card.minY
+            #expect(bounds.contains(frame))
+            #expect(frame.minY + card.minY == bottom)
         }
     }
 
