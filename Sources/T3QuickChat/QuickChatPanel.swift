@@ -7,6 +7,7 @@ final class QuickChatPanel: NSPanel {
     nonisolated static let mouseTolerance: CGFloat = 3
     private var localMouseMonitor: Any?
     private var globalMouseMonitor: Any?
+    var trackingResize = false
 
     // WebKit reports visible cards, chips and menus from the top left.
     // Leave the unused part of the canvas click-through as the chat grows.
@@ -54,7 +55,7 @@ final class QuickChatPanel: NSPanel {
     // Returning nil from an NSView hit test still consumes clicks and scrolls
     // in this process. Let WindowServer target the app underneath directly.
     func updateMouseRouting() {
-        let ignore = !acceptsMouse(at: mouseLocationOutsideOfEventStream)
+        let ignore = !trackingResize && !acceptsMouse(at: mouseLocationOutsideOfEventStream)
         if ignoresMouseEvents != ignore { ignoresMouseEvents = ignore }
     }
 

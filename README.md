@@ -43,6 +43,10 @@ Uninstall with `t3qc uninstall`.
 
 The panel stays visible when you switch apps. Press your shortcut again to hide it.
 Drag a gap between controls to move it, or hold ⌥ to drag from anywhere.
+Drag either side of the bar to change its width. Once a conversation opens, drag
+any edge or corner to resize it. The panel stops at 680 × 560 points and longer
+replies scroll inside it. Quick Chat remembers the width and fits each new chat
+to its messages. Double-click an edge to restore the default width and automatic height.
 
 The chips around the bar pick the project, branch and worktree, and the model pill opens
 T3 Code's model picker with your favorites and reasoning levels.

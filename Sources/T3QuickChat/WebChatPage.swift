@@ -31,9 +31,40 @@ enum WebChatPage {
       const style = document.createElement('style');
       style.textContent = `
         body:has([data-chat-column]) [data-sidebar-control],
+        body:has([data-chat-column]) [data-slot="sidebar"],
         [data-chat-column] > header { display: none !important }
+        .chat-composer-lane :is([data-chat-composer-stack], [data-slot="composer-shell"], [data-chat-composer-form]) {
+          max-width: none !important;
+        }
         [data-chat-column] { --chat-header-height: 0px !important }
-        [data-chat-composer-overlay] .chat-composer-lane { padding-inline: 12px !important }
+        /* The draft and its conversation occupy the same strip of the
+           transparent canvas, including after a drag to a screen edge. */
+        :root {
+          --quick-gutter: max(16px, (100vw - var(--quick-width, 560px)) / 2);
+          --quick-left-inset: calc(var(--quick-gutter) + var(--quick-shift, 0px));
+          --quick-right-inset: calc(var(--quick-gutter) - var(--quick-shift, 0px));
+        }
+        [data-quick-compact] [data-chat-column] { --workspace-titlebar-scroll-fade-height: 14px }
+        [data-quick-compact] .messages-timeline-scroll {
+          padding-inline: 14px !important;
+          max-height: var(--quick-limit);
+        }
+        [data-quick-compact] .chat-composer-lane { padding-inline: 0 !important }
+        [data-quick-compact] [data-slot="sidebar-inset"] > .bg-background,
+        [data-quick-compact] [data-workspace-area="conversation"] {
+          background: var(--card) !important;
+        }
+        /* Only the top edge moves. The editor is the bottom of the same
+           surface, separated from the transcript by a single hairline. */
+        [data-quick-compact] [data-slot="composer-host"] {
+          background: var(--card);
+          border-radius: 0;
+          box-shadow: inset 0 1px color-mix(in srgb, var(--foreground) 10%, transparent);
+        }
+        [data-quick-compact] [data-slot="composer-shell"]::before { display: none }
+        [data-quick-compact] [data-message-role] { padding-bottom: 4px }
+        [data-quick-compact] .legend-list-content-container > div > div > .overflow-clip >
+            [aria-hidden="true"]:empty:last-child { height: 4px }
 
         [data-chat-composer-surface], [data-chat-composer-body] { cursor: grab }
         [data-chat-composer-surface] [contenteditable] { cursor: text }
@@ -119,6 +150,9 @@ enum WebChatPage {
         /* Keep the scroll viewport at its full size so the virtualizer never
            has to relayout or adjust scrollTop on animation frames. */
         [data-quick-compact] [data-slot="sidebar-inset"] {
+          margin-left: var(--quick-left-inset);
+          margin-right: var(--quick-right-inset);
+          width: auto;
           clip-path: inset(var(--quick-start) 0 var(--quick-end) round 18px);
         }
         [data-quick-compact] [data-chat-column] { overflow: clip }
@@ -185,13 +219,12 @@ enum WebChatPage {
           flex: none;
           margin-top: 0;
           /* Redistribute the transparent gutters without resizing the editor. */
-          --quick-gutter: clamp(16px, (100vw - 560px) / 2, 50px);
-          padding-left: calc(var(--quick-gutter) + var(--quick-shift, 0px)) !important;
-          padding-right: calc(var(--quick-gutter) - var(--quick-shift, 0px)) !important;
+          padding-left: var(--quick-left-inset) !important;
+          padding-right: var(--quick-right-inset) !important;
         }
         /* The panel already respects the Dock. T3's page spacer would add
            another 16–20px below the floating footer. */
-        [data-quick-draft] [data-chat-composer-stack] [class*="safe-area-inset-bottom"]:empty:last-child {
+        [data-chat-composer-stack] [class*="safe-area-inset-bottom"]:empty:last-child {
           display: none !important;
         }
         [data-quick-draft] [data-slot="composer-host"] {
@@ -199,22 +232,23 @@ enum WebChatPage {
           border-radius: 18px;
           box-shadow: var(--quick-shadow), 0 0 0 1px #8883;
         }
-        [data-quick-draft] [data-slot="composer-host"]::before,
-        [data-quick-draft] [data-slot="composer-host"]::after,
-        [data-quick-draft] [data-chat-composer-main-surface]::after {
+        [data-chat-composer-stack] [data-slot="composer-host"]::before,
+        [data-chat-composer-stack] [data-slot="composer-host"]::after,
+        [data-chat-composer-stack] [data-chat-composer-main-surface]::after {
           display: none;
         }
-        [data-quick-draft] [data-chat-composer-body] { padding-block: 12px 9px }
-        [data-quick-draft] [data-testid="composer-editor"] {
+        /* Keep the draft's editor spacing when the conversation opens. */
+        [data-chat-composer-stack] [data-chat-composer-body] { padding-block: 12px 9px }
+        [data-chat-composer-stack] [data-testid="composer-editor"] {
           min-height: 30px;
           max-height: min(13rem, 100vh - 180px);
         }
-        [data-quick-draft] [data-chat-composer-body] .text-placeholder {
+        [data-chat-composer-stack] [data-chat-composer-body] .text-placeholder {
           color: var(--foreground);
           opacity: .8;
         }
-        [data-quick-draft] [data-chat-composer-surface] > :last-child { padding-bottom: 6px }
-        [data-quick-draft] [data-chat-composer-surface] button[type="submit"] {
+        [data-chat-composer-stack] [data-chat-composer-surface] > :last-child { padding-bottom: 6px }
+        [data-chat-composer-stack] [data-chat-composer-surface] button[type="submit"] {
           width: 26px;
           height: 26px;
           transition-property: background-color, color, scale;
@@ -311,14 +345,31 @@ enum WebChatPage {
           background: linear-gradient(45deg, transparent 45%, currentColor 46% 54%, transparent 55%),
                       linear-gradient(-45deg, transparent 45%, currentColor 46% 54%, transparent 55%);
         }
+        /* Permissions is also available in the model picker. Leave workspace
+           and branch triggers (and the picker's own menu) intact. */
+        [data-quick-draft] [data-slot="composer-context-strip"] >
+          button[data-composer-context-control]:has(svg[class*="lucide-shield"]) {
+          display: none;
+        }
+        [data-quick-draft] [data-slot="composer-context-strip"]:has(> button svg[class*="lucide-shield"]):not(:has(
+          button:not([data-composer-context-control]), button[data-composer-shortcut]
+        )) { padding-top: 0 }
         [data-quick-draft] [data-slot="composer-context-strip"] {
           background: transparent;
           overflow: visible;
           gap: 6px;
           padding-inline: 14px;
+          justify-content: flex-start !important;
           box-shadow: none;
           backdrop-filter: none;
         }
+        [data-quick-draft] [data-slot="composer-context-strip"] > * {
+          margin-inline-start: 0 !important;
+          flex-grow: 0 !important;
+        }
+        /* Keep one T3 worktree control at all container widths. */
+        [data-quick-draft] [data-slot="composer-context-strip"] > .contents { display: contents !important }
+        [data-quick-draft] [data-slot="composer-context-strip"] > .hidden { display: none !important }
         [data-quick-draft] [data-slot="composer-context-strip"]::before,
         [data-quick-draft] [data-slot="composer-context-strip"]::after { display: none }
       `;
@@ -402,10 +453,41 @@ enum WebChatPage {
           : '');
         placeUpdate();
       };
-      window.positionComposer = (top, shift = 0) => {
+      // Reflow the actual timeline in a stable top-left coordinate space.
+      // No portal measurements or hit-region changes during pointer tracking.
+      let resizing = false;
+      window.resizeTimeline = (width, size) => {
+        if (!resizing) {
+          resizing = true;
+          cancelAnimationFrame(frame);
+          frame = speed = 0;
+          root.style.setProperty('--quick-left-inset', '0px');
+          root.style.setProperty('--quick-start', '0px');
+        }
+        height = size;
+        root.style.setProperty('--quick-right-inset', 'calc(100vw - ' + width + 'px)');
+        root.style.setProperty('--quick-limit', size + 'px');
+        root.style.setProperty('--quick-end', 'calc(100vh - ' + size + 'px)');
+      };
+      window.positionComposer = (top, shift = 0, width, size, gap) => {
+        const finishing = resizing;
+        if (finishing) {
+          resizing = false;
+          root.style.removeProperty('--quick-left-inset');
+          root.style.removeProperty('--quick-right-inset');
+        }
+        lastLayout = undefined;
         root.style.setProperty('--quick-top', top + 'px');
         root.style.setProperty('--quick-shift', shift + 'px');
-        if (root.hasAttribute('data-quick-draft')) layoutDraft();
+        if (width != null) root.style.setProperty('--quick-width', width + 'px');
+        if (!root.hasAttribute('data-quick-draft')) {
+          if (size != null) manualHeight = size;
+          if (gap != null) bottomGap = gap;
+          fitConversation();
+        }
+        if (finishing) measure();
+        else if (root.hasAttribute('data-quick-draft')) layoutDraft();
+        else if (lane) paintConversation();
       };
 
       // Only move the composer's own menus. T3 still handles focus, keyboard
@@ -483,12 +565,13 @@ enum WebChatPage {
         const strip = stack.querySelector('[data-slot="composer-context-strip"]');
         draftRect = { card, width: card.width,
           top: chip?.getBoundingClientRect().top ?? card.top,
-          bottom: strip?.getBoundingClientRect().bottom ?? card.bottom };
+          bottom: strip?.offsetHeight ? strip.getBoundingClientRect().bottom : card.bottom };
         placeMenu();
         reportLayout({ height, regions: mouseRegions(host) });
       }
 
       function reportLayout(layout) {
+        layout.popup = !!popup();
         const key = JSON.stringify(layout);
         if (key !== lastLayout) {
           lastLayout = key;
@@ -496,17 +579,20 @@ enum WebChatPage {
         }
       }
 
-      let list, bottomGap = 0, height = 0, target = 0, speed = 0, frame = 0, lastTime;
-      let portals = [];
+      let list, bottomGap = 0, manualHeight = 0, height = 0, target = 0, speed = 0, frame = 0, lastTime;
+      let portals = [], lane;
+      function measureLane() {
+        root.toggleAttribute('data-quick-compact', true);
+        lane = stack.closest('[data-slot="sidebar-inset"]')?.getBoundingClientRect();
+      }
       function paintConversation() {
         // Anchor at the draft's lower edge until the chat reaches the top.
         const end = Math.min(innerHeight - height, bottomGap);
         const start = innerHeight - height - end;
-        root.toggleAttribute('data-quick-compact', height < innerHeight);
         root.style.setProperty('--quick-start', start + 'px');
         root.style.setProperty('--quick-end', end + 'px');
-        const regions = height < innerHeight ? [[0, start, innerWidth, height, 18], ...portals] : [];
-        reportLayout({ regions, moving: !!frame });
+        const regions = [[lane?.left ?? 0, start, lane?.width ?? innerWidth, height, 18], ...portals];
+        reportLayout({ regions, moving: !!frame, composerHeight: stack.offsetHeight });
       }
 
       function advance(now) {
@@ -530,13 +616,20 @@ enum WebChatPage {
       }
 
       function fitConversation() {
-        if (!list?.isConnected || !stack) return;
+        if (resizing || !list?.isConnected || !stack) return;
+        measureLane();
+        // Use the same visible height cap for automatic growth and manual sizing.
+        // For a draft opened near the menu bar, allow room for a few lines.
+        const limit = Math.min(innerHeight, \#(WebChatResize.heights.upperBound), manualHeight
+          ? Math.max(manualHeight, stack.offsetHeight + 24)
+          : Math.max(innerHeight - bottomGap, stack.offsetHeight + 200));
+        root.style.setProperty('--quick-limit', limit + 'px');
         const overlay = stack.closest('[data-chat-composer-overlay]');
         const inset = stack.offsetHeight + (overlay ? parseFloat(getComputedStyle(overlay).paddingTop) : 0);
         list.style.setProperty('--quick-composer-inset', inset + 'px');
         // Read layout pixels, independent of fractional translations in flight.
-        target = Math.min(innerHeight, Math.max(list.offsetHeight, stack.offsetHeight + 24));
-        if (!height || height > innerHeight || reduced.matches || document.hidden) {
+        target = manualHeight ? limit : Math.min(limit, Math.max(list.offsetHeight, stack.offsetHeight + 24));
+        if (manualHeight || !height || height > innerHeight || reduced.matches || document.hidden) {
           cancelAnimationFrame(frame);
           speed = frame = 0;
           height = target;
@@ -550,17 +643,16 @@ enum WebChatPage {
         if (list) resize.unobserve(list);
         list = undefined;
         cancelAnimationFrame(frame);
-        frame = height = speed = bottomGap = 0;
+        frame = height = speed = bottomGap = manualHeight = 0;
+        lane = undefined;
         portals = [];
         root.removeAttribute('data-quick-compact');
       }
       function layoutConversation() {
         if (draftRect) {
-          bottomGap = Math.max(0, innerHeight - draftRect.bottom - 12);
-          height = innerHeight - bottomGap - Math.max(0, draftRect.top - 12);
-          if (!reduced.matches && !document.hidden) {
-            document.body.animate([{ opacity: .5 }, { opacity: 1 }], { duration: 110, easing: 'ease-out' });
-          }
+          bottomGap = Math.max(0, innerHeight - draftRect.card.bottom);
+          height = draftRect.card.height;
+          measureLane();
           draftRect = undefined;
           paintConversation();
         }
@@ -579,18 +671,17 @@ enum WebChatPage {
           resize.observe(list, { box: 'border-box' });
           fitConversation();
         }
-        if (height < innerHeight) {
-          portals = mouseRegions();
-          paintConversation();
-        }
+        portals = mouseRegions();
+        paintConversation();
       }
       window.addEventListener('resize', fitConversation);
       document.addEventListener('visibilitychange', fitConversation);
 
       const resize = new ResizeObserver(entries => {
+        if (resizing) return;
         if (!root.hasAttribute('data-quick-draft')) {
           fitConversation();
-          if (stack && height < innerHeight) layoutConversation();
+          if (stack) layoutConversation();
           return;
         }
         for (const entry of entries) {
@@ -614,6 +705,7 @@ enum WebChatPage {
         layoutDraft();
       });
       function measure() {
+        if (resizing) return;
         const next = document.querySelector('[data-chat-composer-stack]');
         const input = editor();
         if (next !== stack || field !== input) {
