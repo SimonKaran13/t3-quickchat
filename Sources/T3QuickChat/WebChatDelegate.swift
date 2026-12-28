@@ -20,9 +20,10 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
     private let webHost = NSView()
     private var liveResize: LiveResize?
     private var resizeCover: CALayer?
+    private var edgeClicks = WebChatResize.EdgeClicks()
     private var resize: WebChatResize? {
         didSet {
-            panel.trackingResize = resize != nil
+            panel.trackingGesture = resize != nil
             if let resize {
                 panel.disableCursorRects()
                 resize.edge.cursor.push()
@@ -48,7 +49,9 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
     private var composerShift: CGFloat = 0
     private var composerHeight: CGFloat = 80
     private var draftHeight: CGFloat = 145
-    private var drag: WebChatDrag?
+    private var drag: WebChatDrag? {
+        didSet { panel.trackingGesture = drag?.allowed == true }
+    }
     private var dragDisplayLink: CADisplayLink?
     private var dragDisplayScreen: NSScreen?
     private var lastMouseSample: CFTimeInterval = 0
@@ -216,21 +219,31 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { reveal() }
     }
 
-    private func resizeCard(_ card: NSRect, in bounds: NSRect, vertical: Bool) {
+    private func resizeCard(_ card: NSRect, in bounds: NSRect, reset: Bool = false) {
         chatWidth = card.width
-        if vertical { manualHeight = card.height }
+        // A side drag changes text wrapping. Keep the other three edges fixed
+        // even when the newly wrapped transcript would prefer a taller card.
+        manualHeight = isDraft || reset ? 0 : card.height
         let width = min(bounds.width, canvas.width)
         let height = min(bounds.height, canvas.height)
         let proposedX = card.midX - width / 2
         // Keep the visible card in place when trimming the tracking viewport.
         let preferredX = min(max(panel.frame.minX, card.maxX + 16 - width), card.minX - 16)
         let x = min(max(preferredX, bounds.minX), bounds.maxX - width)
-        let y = vertical ? min(max(panel.frame.minY, card.maxY - height, bounds.minY),
-                               card.minY, bounds.maxY - height) : panel.frame.minY
+        let y = manualHeight > 0 ? min(max(panel.frame.minY, card.maxY - height, bounds.minY),
+                                       card.minY, bounds.maxY - height) : panel.frame.minY
         composerShift = proposedX - x
         let frame = NSRect(x: x, y: y, width: width, height: height)
         if frame != panel.frame { panel.setFrame(frame, display: false) }
-        web.evaluateJavaScript(positionScript(bottomGap: vertical ? card.minY - y : nil),
+        // A second grab can arrive before WebKit reports the new layout.
+        // Hit-test the just-released card immediately.
+        let local = panel.convertFromScreen(card)
+        border.update(card: local, draft: isDraft)
+        if let region = QuickChatPanel.mouseRegion([local.minX, height - local.maxY, local.width, local.height, 18]),
+           panel.mouseRegions?.isEmpty == false {
+            panel.mouseRegions?[0] = region
+        }
+        web.evaluateJavaScript(positionScript(bottomGap: manualHeight > 0 ? card.minY - y : nil),
                                in: nil, in: .defaultClient)
     }
 
@@ -322,8 +335,19 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
 
     private func endResize(at point: NSPoint) {
         guard let resize else { return }
-        let card = resize.resized(at: point)
+        var card = resize.resized(at: point)
+        // A second mouse-down can be the start of another drag. Only two
+        // stationary clicks on the same edge should restore the defaults.
+        let reset = edgeClicks.end(resize, at: point, moved: liveResize?.lastCard != nil || card != resize.card)
         finishResize(at: card)
+        if reset {
+            let bounds = resize.bounds
+            let width = min(WebChatResize.defaultWidth, bounds.width - 32)
+            card.origin.x = min(max(card.midX - width / 2, bounds.minX + 4), bounds.maxX - width - 4)
+            card.size.width = width
+            resizeCard(card, in: bounds, reset: true)
+            UserDefaults.standard.removeObject(forKey: "chatWidth")
+        }
         panel.updateMouseRouting()
     }
 
@@ -337,7 +361,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         let live = liveResize
         liveResize = nil
         guard live?.lastCard != nil || card != gesture.card else { return }
-        resizeCard(card, in: gesture.bounds, vertical: gesture.edge.upper || gesture.edge.lower)
+        resizeCard(card, in: gesture.bounds)
         if let live, live.surface.superlayer != nil {
             live.display(card, in: panel.frame)
             revealResize(live)
@@ -360,19 +384,10 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
                let edge = border.edge(at: event.locationInWindow), let screen = screen(at: start) {
                 settling?.cancel()
                 let bounds = WebChatPlacement.bounds(in: screen.visibleFrame)
-                var card = NSIntegralRectWithOptions(panel.convertToScreen(border.card), .alignAllEdgesNearest)
-                if event.clickCount == 2 {
-                    // Restore the compact width and automatic transcript growth.
-                    let width = min(WebChatResize.defaultWidth, bounds.width - 32)
-                    card.origin.x = min(max(card.midX - width / 2, bounds.minX + 4), bounds.maxX - width - 4)
-                    card.size.width = width
-                    manualHeight = 0
-                    resizeCard(card, in: bounds, vertical: false)
-                    UserDefaults.standard.removeObject(forKey: "chatWidth")
-                } else {
-                    resize = WebChatResize(edge: edge, start: start, card: card, bounds: bounds)
-                    attachDragDisplayLink(to: screen)
-                }
+                let card = NSIntegralRectWithOptions(panel.convertToScreen(border.card), .alignAllEdgesNearest)
+                edgeClicks.begin(edge, count: event.clickCount)
+                resize = WebChatResize(edge: edge, start: start, card: card, bounds: bounds)
+                attachDragDisplayLink(to: screen)
                 return nil
             }
             // WebKit will authorize a normal drag only on non-interactive space.
@@ -383,7 +398,8 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
                                composerTop: isDraft ? visibleTop : nil,
                                option: option, allowed: option, desktop: desktop,
                                backingScale: scale, draftHeight: draftHeight,
-                               composerShift: composerShift, chatWidth: chatWidth)
+                               composerShift: composerShift, chatWidth: chatWidth,
+                               conversationCard: isDraft || border.isHidden ? nil : border.card)
             return option ? nil : event
         case .leftMouseDragged:
             if let resize {
@@ -501,16 +517,18 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         }
     }
 
+    // A new press must reach WebKit even during the two-frame handoff.
+    private final class DragCover: NSImageView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
     private func finishDrag(at point: NSPoint) {
         guard var finished = drag,
               let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? panel.screen else { return }
         finished.backingScale = max(1, screen.backingScaleFactor)
         guard let next = finished.releasePosition(at: point, in: screen.visibleFrame) else { return }
-        if !isDraft && next.shift != composerShift {
-            composerShift = next.shift
-            web.evaluateJavaScript(positionScript(), in: nil, in: .defaultClient)
-        }
-        guard let top = next.composerTop, isDraft, top != composerTop || next.shift != composerShift else {
+        let top = next.composerTop ?? composerTop
+        guard top != composerTop || next.shift != composerShift || next.bottomGap != nil else {
             if panel.frame.origin != next.origin { panel.setFrameOrigin(next.origin) }
             return
         }
@@ -525,12 +543,12 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
             let image = try? await web.takeSnapshot(configuration: config)
             guard !Task.isCancelled, panel.isVisible else { return }
             // Sending during the snapshot switches to conversation layout.
-            guard isDraft else {
+            guard isDraft == (next.composerTop != nil) else {
                 panel.setFrameOrigin(next.origin)
                 return
             }
-            let cover = NSImageView(frame: web.frame.offsetBy(dx: panel.frame.minX - next.origin.x,
-                                                             dy: panel.frame.minY - next.origin.y))
+            let cover = DragCover(frame: web.frame.offsetBy(dx: panel.frame.minX - next.origin.x,
+                                                           dy: panel.frame.minY - next.origin.y))
             if let image {
                 cover.image = image
                 dragCover?.removeFromSuperview()
@@ -549,7 +567,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
             composerTop = top
             composerShift = next.shift
             _ = try? await web.callAsyncJavaScript("""
-                window.positionComposer?.(top, shift);
+                \(positionScript(bottomGap: next.bottomGap));
                 if (!document.hidden) await new Promise(resolve => {
                     // A hidden or occluded WebView can suspend animation frames.
                     const fallback = setTimeout(resolve, 120);
@@ -558,7 +576,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
                         resolve();
                     }));
                 });
-                """, arguments: ["top": top, "shift": next.shift], in: nil, contentWorld: .defaultClient)
+                """, arguments: [:], in: nil, contentWorld: .defaultClient)
         }
     }
 
@@ -807,6 +825,7 @@ struct WebChatDrag {
     var draftHeight: CGFloat = 145
     var composerShift: CGFloat = 0
     var chatWidth: CGFloat = WebChatResize.defaultWidth
+    var conversationCard: NSRect? = nil
 
     private(set) var moved = false
 
@@ -826,6 +845,16 @@ struct WebChatDrag {
                                            bounds.maxX - frame.width + slack))
     }
 
+    // Both modes draw into a much taller transparent window. Only the
+    // visible conversation (or draft and its chips) has to stay on screen.
+    private func constrainedY(_ dy: CGFloat, in bounds: NSRect) -> CGFloat {
+        let above = composerTop.map { $0 - WebChatPlacement.minimumTop }
+            ?? conversationCard.map { frame.height - $0.maxY } ?? 0
+        let below = composerTop.map { frame.height - $0 - draftHeight } ?? conversationCard?.minY ?? 0
+        return max(bounds.minY - max(0, below),
+                   min(align(frame.minY + dy), bounds.maxY - frame.height + max(0, above)))
+    }
+
     mutating func trackingOrigin(at point: NSPoint) -> NSPoint? {
         let dx = point.x - start.x, dy = point.y - start.y
         guard moved || hypot(dx, dy) >= 3 else { return nil }
@@ -833,24 +862,23 @@ struct WebChatDrag {
         // Only constrain the visible card. Use the whole desktop during the
         // gesture so crossing between displays doesn't snap to either edge.
         let bounds = WebChatPlacement.bounds(in: desktop)
-        let above = composerTop.map { max(0, $0 - WebChatPlacement.minimumTop) } ?? 0
-        let below = composerTop.map { max(0, frame.height - $0 - draftHeight) } ?? 0
         let x = constrainedX(dx, in: bounds) - composerShift
-        let y = max(bounds.minY - below, min(align(frame.minY + dy), bounds.maxY - frame.height + above))
-        return NSPoint(x: x, y: y)
+        return NSPoint(x: x, y: constrainedY(dy, in: bounds))
     }
 
-    func releasePosition(at point: NSPoint, in visible: NSRect) -> (origin: NSPoint, composerTop: CGFloat?, shift: CGFloat)? {
+    func releasePosition(at point: NSPoint, in visible: NSRect)
+        -> (origin: NSPoint, composerTop: CGFloat?, shift: CGFloat, bottomGap: CGFloat?)? {
         let dx = point.x - start.x, dy = point.y - start.y
         guard moved || hypot(dx, dy) >= 3 else { return nil }
         let bounds = WebChatPlacement.bounds(in: visible)
         // Keep the entire viewport available to menus and the next conversation.
-        // Move the draft inside it by exactly the amount the viewport moved back.
+        // Offset the visible card by exactly the amount the viewport moved back.
         let proposedX = constrainedX(dx, in: bounds)
         let x = max(bounds.minX, min(proposedX, bounds.maxX - frame.width))
-        let proposedY = align(frame.minY + dy)
+        let proposedY = constrainedY(dy, in: bounds)
         let y = max(bounds.minY, min(proposedY, bounds.maxY - frame.height))
         let top = composerTop.map { max(WebChatPlacement.minimumTop, min($0 + y - proposedY, frame.height - draftHeight)) }
-        return (NSPoint(x: x, y: y), top, proposedX - x)
+        let gap = y == proposedY ? nil : conversationCard.map { max(0, $0.minY + proposedY - y) }
+        return (NSPoint(x: x, y: y), top, proposedX - x, gap)
     }
 }

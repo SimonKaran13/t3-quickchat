@@ -416,6 +416,10 @@ enum WebChatPage {
       }
       window.addEventListener('pointerdown', event => {
         if (!event.isTrusted || event.button !== 0 || event.ctrlKey || !canDrag(event)) return;
+        // WebKit may receive several moves before AppKit gets the drag message.
+        // Cancel the selection gesture at its source, only on a draggable gap.
+        event.preventDefault();
+        if (editor()?.contains(event.target)) window.focusComposer();
         send('drag');
       }, true);
 

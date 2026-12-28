@@ -37,6 +37,22 @@ struct WebChatResize {
     let card: NSRect
     let bounds: NSRect
 
+    struct EdgeClicks {
+        private var previous: Edge?
+        private var doubleClick = false
+
+        mutating func begin(_ edge: Edge, count: Int) {
+            doubleClick = count == 2 && previous == edge
+            previous = nil
+        }
+
+        mutating func end(_ gesture: WebChatResize, at point: NSPoint, moved: Bool) -> Bool {
+            guard !moved, hypot(point.x - gesture.start.x, point.y - gesture.start.y) < 3 else { return false }
+            if !doubleClick { previous = gesture.edge }
+            return doubleClick
+        }
+    }
+
     func resized(at point: NSPoint) -> NSRect {
         var result = card
         if edge.leftSide || edge.rightSide {

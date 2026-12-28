@@ -6,6 +6,28 @@ struct WebChatResizeTests {
     let bounds = NSRect(x: -1600, y: 0, width: 1600, height: 1000)
     let card = NSRect(x: -1100, y: 300, width: 560, height: 400)
 
+    @Test func rapidRegrabsContinueFromTheReleasedSize() {
+        var clicks = WebChatResize.EdgeClicks()
+        var current = card
+        func gesture(_ count: Int, _ dx: CGFloat, _ dy: CGFloat) -> Bool {
+            let start = NSPoint(x: current.maxX - 6, y: current.maxY - 6)
+            let resize = WebChatResize(edge: .topRight, start: start, card: current, bounds: bounds)
+            clicks.begin(resize.edge, count: count)
+            let point = NSPoint(x: start.x + dx, y: start.y + dy)
+            current = resize.resized(at: point)
+            return clicks.end(resize, at: point, moved: current != resize.card)
+        }
+        #expect(!gesture(1, -200, -220))
+        #expect(current.size == NSSize(width: 400, height: 200))
+        #expect(!gesture(2, 0, 0))
+        #expect(!gesture(1, 0, 0))
+        #expect(!gesture(2, 15, 18))
+        #expect(current.size == NSSize(width: 415, height: 218))
+        #expect(current.origin == card.origin)
+        #expect(!gesture(1, 0, 0))
+        #expect(gesture(2, 0, 0))
+    }
+
     @Test(arguments: WebChatResize.Edge.allCases)
     func resizingMovesOnlyTheGrabbedEdges(_ edge: WebChatResize.Edge) {
         let resize = WebChatResize(edge: edge, start: .zero, card: card, bounds: bounds)
