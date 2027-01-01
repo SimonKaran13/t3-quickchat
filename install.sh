@@ -15,6 +15,7 @@
 # Environment:
 #   T3QC_HOTKEY       set this shortcut without asking (for example ctrl+space)
 #   T3QC_LOGIN        1 to open the app at login, 0 not to, without asking
+#   T3QC_ANALYTICS    0 to turn off anonymous usage counts before the app first opens
 #   T3QC_VERSION      install this release (for example 0.2.0) instead of the latest
 #   T3QC_INSTALL_DIR  install the app here instead of ~/Applications
 #   T3QC_BIN_DIR      put the t3qc command here instead of a folder on your PATH
@@ -142,7 +143,7 @@ main() {
     rm -rf "$APP"
     remove_launchers
     say "Removed $APP and the t3qc command."
-    say "Your settings are still in ~/.config/t3-quickchat. Delete that folder to remove them too."
+    say "Settings remain in ~/.config/t3-quickchat and macOS preferences (including the analytics choice)."
     exit 0
   fi
 
@@ -204,6 +205,14 @@ main() {
     say "T3 Code doesn't seem to be installed (no ~/.t3/bin/t3). Get it from https://t3.codes."
   fi
 
+  # Persist the choice even when pinning a release that predates the CLI switch.
+  case "${T3QC_ANALYTICS:-}" in
+    0|off|no)
+      domain=io.github.simonkaran13.t3quickchat
+      defaults write "$domain" shareUsage -bool false || fail "Could not disable analytics."
+      defaults write "$domain" usageMessages -int 0 || fail "Could not clear pending usage counts."
+      ;;
+  esac
   pkill -x "$PROCESS" 2>/dev/null || true
   mkdir -p "$DEST"
   rm -rf "$APP"
@@ -237,6 +246,12 @@ main() {
           ;;
       esac
     fi
+    if "$cli" cli help 2>/dev/null | grep -q '^  analytics '; then
+      analytics="$("$cli" cli analytics 2>/dev/null || true)"
+      case "${T3QC_ANALYTICS:-}" in
+        0|off|no) [ "$analytics" = "Anonymous usage counts: off" ] || fail "Could not verify analytics are off." ;;
+      esac
+    fi
   fi
 
   open "$APP"
@@ -247,6 +262,7 @@ main() {
   say "  Press $shortcut to open the bar."
   if [ "$has_cli" = 1 ]; then
     say "  Change the shortcut any time with: t3qc hotkey"
+    case "${analytics:-}" in *": on") say "  Anonymous usage counts are on. Turn them off with: t3qc analytics off" ;; esac
     offer_path
   else
     say "  If nothing happens, another app owns that shortcut: pick a different one"

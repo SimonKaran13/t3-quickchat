@@ -60,6 +60,7 @@ settings select **Edit Config…** and then **Reload Config**. The file lives at
 | `t3qc hotkey --ask` | Choose it from a list |
 | `t3qc toggle` | Show or hide the bar (starts the app if it isn't running) |
 | `t3qc login` | Show whether the app opens at login. `t3qc login on` / `off` changes it |
+| `t3qc analytics` | Show whether [anonymous usage counts](#usage-counts) are sent. `t3qc analytics on` / `off` changes it |
 | `t3qc doctor` | Check that T3 Code is installed and recent enough |
 | `t3qc update` | Run the installer and restart immediately |
 | `t3qc update --check` | Check only (requires Quick Chat 0.3.0 or later) |
@@ -96,7 +97,8 @@ If the shortcut does nothing, another app already owns it and macOS doesn't repo
 clash. Pick another with `t3qc hotkey --ask`, or from the menu bar icon → **Shortcut**.
 
 For a scripted install, set `T3QC_HOTKEY=ctrl+space` to choose the shortcut and
-`T3QC_LOGIN=1` (or `0`) to choose about login without being asked. The other options are listed at the top of [`install.sh`](../install.sh).
+`T3QC_LOGIN=1` (or `0`) to choose about login without being asked. `T3QC_ANALYTICS=0`
+turns off [usage counts](#usage-counts). The other options are listed at the top of [`install.sh`](../install.sh).
 
 The app isn't signed with an Apple developer certificate. The install script avoids the
 Gatekeeper warning because files fetched with `curl` aren't quarantined; if you download
@@ -136,7 +138,51 @@ The bar signs in to your local T3 Code server with a temporary browser session t
 through the `t3` command. It keeps the session in memory and requests revocation on quit. The session may read
 and start threads, save model favorites, and search the files of the selected project
 (for `@` mentions). Update checks request release metadata from GitHub. Quick Chat
-downloads the app archive and checksum only when you choose to update.
+downloads the app archive and checksum only when you choose to update. It also sends
+[anonymous usage counts](#usage-counts), which you can turn off.
+
+## Usage counts
+
+Quick Chat sends anonymous usage counts by default. Turn them off with
+`t3qc analytics off`. This stops counting and cancels pending reports. A report already
+in transit may still arrive. The choice survives updates and reinstalls. To install with them already off:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SimonKaran13/t3-quickchat/main/install.sh | T3QC_ANALYTICS=0 sh
+```
+
+On days you open the bar or send a message, Quick Chat aims to report once per UTC day.
+Failed requests can be retried, so counts are approximate. The `X-Usage-Day` header
+contains the UTC date (for example, `2027-01-31`) without a time or time zone offset.
+The request body looks like this:
+
+```json
+{
+  "version": "0.3.6",
+  "age": "2-4",
+  "newWeek": true,
+  "newMonth": false,
+  "messages": "5-19"
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `version` | The Quick Chat version |
+| `age` | First report from a fresh launch (`new`) or an existing setup (`existing`), then weeks since that report: `0`, `1`, `2-4`, `5-12` or `13+` |
+| `newWeek`, `newMonth` | Whether this is your first report this week or month (UTC) |
+| `messages` | Roughly how many messages you sent since the last report: `0`, `1-4`, `5-19`, `20-99` or `100+` |
+
+There is no user, device or install ID, and the endpoint stores only totals. Prompts,
+replies, file names, projects, models and your macOS version are never included. The bar
+estimates sends when the composer empties after a send action and doesn't pass on what you typed.
+
+Reports go to `simonkaran.com`, which adds them to daily totals and discards them. As with
+any web request, the server and its host (Vercel) see your IP address while handling it.
+The endpoint doesn't store it, but Vercel may keep short-lived request logs. Daily totals
+are deleted after 400 days. The overall install count is kept indefinitely.
+Messages sent after a report count toward the next one only if you use Quick Chat again
+on a later day.
 
 ## Build from source
 
@@ -165,6 +211,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
   and exchanges it for an HttpOnly cookie in a nonpersistent store.
 - `WebChatPage.swift` adapts T3’s layout and positions the update button and menus.
   Changes to T3’s markup may require selector updates here.
+- `UsageReporter.swift` keeps the usage counts and sends the daily report.
 - `CLI.swift` runs in the app binary through a launcher installed as `t3qc`.
 - `UpdateController.swift` handles release checks, the button and restart confirmation.
   `Updater.swift` checks the archive checksum, bundle identity, version and ad-hoc

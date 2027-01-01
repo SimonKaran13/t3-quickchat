@@ -33,6 +33,7 @@ struct WebChatTests {
         var presses = 0
         var releases = 0
         var drags = 0
+        var sends = 0
         var settledHeight: CGFloat?
         var maximumChatHeight: CGFloat = 0
         weak var panel: QuickChatPanel?
@@ -45,6 +46,7 @@ struct WebChatTests {
             if message.body as? String == "pressed" { presses += 1 }
             if message.body as? String == "released" { releases += 1 }
             if message.body as? String == "drag" { drags += 1 }
+            if message.body as? String == "sent" { sends += 1 }
             if message.body as? String == "quickUpdate" { updateRequested = true }
             if let state = message.body as? [String: Any], let boxes = state["regions"] as? [[CGFloat]] {
                 panel?.mouseRegions = boxes.isEmpty && modes.last == false ? nil : boxes.compactMap(QuickChatPanel.mouseRegion)
@@ -85,6 +87,56 @@ struct WebChatTests {
             "window.newChat(); return document.body.dataset.started",
             arguments: [:], in: nil, contentWorld: .defaultClient)
         #expect(started as? String == "true")
+    }
+
+    @MainActor
+    @Test func sendsAreCountedOnlyWhenTheComposerEmpties() async throws {
+        let messages = Messages()
+        let web = messages.makeWebView()
+        web.loadHTMLString("""
+            <div data-chat-column><div data-chat-composer-stack><form data-chat-composer-form>
+              <div data-testid="composer-editor" contenteditable="true"></div>
+            </form></div></div>
+            """, baseURL: URL(string: "http://localhost/draft/test"))
+        try await messages.waitFor { messages.modes == [true] }
+        // Let each mutation reach the page's observer before the next step.
+        func step(_ script: String) async throws {
+            _ = try await web.callAsyncJavaScript("""
+                const input = document.querySelector('[data-testid=composer-editor]');
+                const enter = options => input.dispatchEvent(
+                    new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...options }));
+                \(script)
+                await new Promise(done => setTimeout(done, 20));
+                """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        }
+        try await step("input.textContent = 'draft'; input.textContent = ''") // Deleted, not sent.
+        try await step("enter({})") // Nothing to send.
+        try await step("input.textContent = 'line'; enter({ shiftKey: true }); input.textContent = ''")
+        #expect(messages.sends == 0)
+        try await step("input.textContent = 'hello'; enter({})")
+        #expect(messages.sends == 0) // Rejected or still sending.
+        try await step("input.textContent = ''")
+        try await messages.waitFor { messages.sends == 1 }
+        try await step("""
+            input.textContent = 'button';
+            const button = document.createElement('button');
+            button.type = 'submit';
+            button.onclick = e => e.preventDefault();
+            input.closest('form').append(button);
+            button.click();
+            input.textContent = '';
+            """)
+        try await messages.waitFor { messages.sends == 2 }
+        try await step("""
+            input.textContent = 'compact';
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.chatComposerTransitionActions = 'true';
+            button.onclick = e => { e.stopPropagation(); input.textContent = ''; };
+            input.closest('form').append(button);
+            button.click();
+            """)
+        try await messages.waitFor { messages.sends == 3 }
     }
 
     @MainActor

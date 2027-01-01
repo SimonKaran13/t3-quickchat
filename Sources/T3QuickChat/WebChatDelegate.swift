@@ -10,6 +10,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
     private var sessionPath: String
     private let panel = QuickChatPanel()
     private let updates: UpdateController
+    private let usage: UsageReporter
     private var web: WKWebView!
     private var origin: URL?
     private var connecting = false
@@ -63,11 +64,12 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
     private var loadTimeout: Task<Void, Never>?
     private let notice = NSTextField(labelWithString: "Connecting to T3 Code…")
 
-    init(config: QuickChatConfig, updates: UpdateController) {
+    init(config: QuickChatConfig, updates: UpdateController, usage: UsageReporter) {
         self.config = config
         self.sessionPath = config.t3Path
         self.session = WebChatSession(cliPath: config.t3Path)
         self.updates = updates
+        self.usage = usage
         super.init()
 
         let container = NSView(frame: NSRect(origin: .zero, size: canvas))
@@ -185,6 +187,7 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         panel.makeKeyAndOrderFront(nil)
         if !waitForLayout { animateIn() }
         focus()
+        usage.used()
     }
 
     private func animateIn() {
@@ -671,6 +674,10 @@ final class WebChatDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
               message.frameInfo.securityOrigin.port == origin.port else { return }
         if message.body as? String == "drag" {
             authorizeDrag()
+            return
+        }
+        if message.body as? String == "sent" {
+            usage.messageSent()
             return
         }
         if message.body as? String == "quickUpdate" {
