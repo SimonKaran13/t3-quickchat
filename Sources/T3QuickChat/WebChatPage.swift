@@ -394,6 +394,26 @@ enum WebChatPage {
         button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
         requestAnimationFrame(window.focusComposer);
       };
+      const isEmpty = field => !field.textContent && !field.querySelector('[contenteditable=false]');
+      // T3 has no send event. Count a send when the editor empties right after
+      // Return or the send button, without reading or passing on what it held.
+      let sendAttempt = null;
+      function noteSend() {
+        const input = editor();
+        if (input && !isEmpty(input) && !popup()) sendAttempt = { input, until: performance.now() + 3000 };
+      }
+      window.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.repeat && !event.isComposing &&
+            event.keyCode !== 229 && editor()?.contains(event.target)) noteSend();
+      }, true);
+      // T3 can handle the button directly and prevent the native form submit.
+      window.addEventListener('click', event => {
+        if (event.target.closest?.('[data-chat-composer-form] button:is([type="submit"], [data-chat-composer-transition-actions])')) noteSend();
+      }, true);
+      window.addEventListener('submit', event => {
+        if (event.target.matches('[data-chat-composer-form]')) noteSend();
+      }, true);
+
       // Only grab unused space. Preserve text selection, files, menus and other
       // interactive elements, even when they are nested inside the composer.
       function canDrag({ target, clientX, clientY }) {
@@ -409,7 +429,7 @@ enum WebChatPage {
                            '[role="button"], [role="slider"], [role="combobox"], [role="link"], ' +
                            '[role="menuitem"], [role="option"], [role="separator"]')) return false;
         const field = target.closest('[contenteditable], [role="textbox"]');
-        if (field) return field === editor() && !field.textContent && !field.querySelector('[contenteditable=false]');
+        if (field) return field === editor() && isEmpty(field);
         if (target.closest('[data-chat-composer-surface]')) return true;
         return !target.closest('p, pre, code, li, table, img, video, canvas, svg') &&
                !Array.from(target.childNodes).some(n => n.nodeType === Node.TEXT_NODE && n.data.trim());
@@ -712,6 +732,13 @@ enum WebChatPage {
         if (resizing) return;
         const next = document.querySelector('[data-chat-composer-stack]');
         const input = editor();
+        if (sendAttempt) {
+          if (input !== sendAttempt.input || performance.now() >= sendAttempt.until) sendAttempt = null;
+          else if (isEmpty(input)) {
+            sendAttempt = null;
+            send('sent');
+          }
+        }
         if (next !== stack || field !== input) {
           resize.disconnect();
           list = undefined;

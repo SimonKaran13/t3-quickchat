@@ -9,6 +9,7 @@ import ServiceManagement
 /// To add a command: add a case to `commands` and a function that returns an exit code.
 enum CLI {
     /// Notifications the command line sends to the running app.
+    static let analyticsOff = Notification.Name("io.github.simonkaran13.t3quickchat.analyticsOff")
     static let reloadNotification = Notification.Name("io.github.simonkaran13.t3quickchat.reloadConfig")
     static let toggleNotification = Notification.Name("io.github.simonkaran13.t3quickchat.toggle")
 
@@ -26,6 +27,7 @@ enum CLI {
         Command(name: "hotkey", usage: "hotkey [shortcut]", summary: "Show the shortcut that opens the bar, or set it (t3qc hotkey ctrl+space)", run: hotkey),
         Command(name: "toggle", usage: "toggle", summary: "Show or hide the bar", run: toggle),
         Command(name: "login", usage: "login [on|off]", summary: "Show whether the app opens at login, or turn that on or off", run: login),
+        Command(name: "analytics", usage: "analytics [on|off]", summary: "Show whether anonymous usage counts are sent, or turn that on or off", run: analytics),
         Command(name: "doctor", usage: "doctor", summary: "Check that T3 Code is installed and recent enough", run: doctor),
         Command(name: "update", usage: "update [--check]", summary: "Install the latest release, or just check for one", run: update),
         Command(name: "uninstall", usage: "uninstall", summary: "Remove the app and this command", run: uninstall),
@@ -263,6 +265,28 @@ enum CLI {
         } else {
             print("T3 Quick Chat \(argument == "on" ? "opens" : "no longer opens") at login.")
         }
+        return 0
+    }
+
+    // MARK: analytics
+
+    private static func analytics(_ arguments: [String]) -> Int32 {
+        // Without a bundle these would be some other process's defaults.
+        guard Bundle.main.bundleIdentifier != nil else {
+            printError("This only works from the installed app.")
+            return 1
+        }
+        if let argument = arguments.first {
+            guard arguments.count == 1, ["on", "off"].contains(argument) else {
+                printError("Use `t3qc analytics on` or `t3qc analytics off`.")
+                return 2
+            }
+            UsageReporter.setEnabled(argument == "on")
+            if argument == "off" {
+                DistributedNotificationCenter.default().postNotificationName(analyticsOff, object: nil, userInfo: nil, deliverImmediately: true)
+            }
+        }
+        print("Anonymous usage counts: \(UsageReporter.isEnabled() ? "on" : "off")")
         return 0
     }
 

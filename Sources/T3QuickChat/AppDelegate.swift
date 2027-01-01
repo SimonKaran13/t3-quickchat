@@ -5,13 +5,14 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let preview = Updater.Edition.current == .web
     private lazy var config = preview && !QuickChatConfig.exists ? .fallback : QuickChatConfig.load()
-    private lazy var controller = WebChatDelegate(config: config, updates: updates)
+    private lazy var controller = WebChatDelegate(config: config, updates: updates, usage: usage)
     private var hotKey: GlobalHotKey?
     private var statusItem: NSStatusItem!
     private var hotKeyMenuItem: NSMenuItem!
     private var launchAtLoginItem: NSMenuItem!
     private var shortcutMenu: NSMenu!
     private let updates = UpdateController()
+    private lazy var usage = UsageReporter(version: preview ? nil : Updater.currentVersion)
     private var toggleSignal: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -35,12 +36,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         center.addObserver(self, selector: #selector(reloadConfig), name: CLI.reloadNotification, object: nil)
         center.addObserver(self, selector: #selector(togglePanel), name: CLI.toggleNotification, object: nil)
 
+        center.addObserver(self, selector: #selector(stopReporting), name: CLI.analyticsOff, object: nil)
         let firstLaunch = !UserDefaults.standard.bool(forKey: "launchedBefore")
+        usage.prepare(firstLaunch: firstLaunch)
         if firstLaunch { UserDefaults.standard.set(true, forKey: "launchedBefore") }
         if firstLaunch || CommandLine.arguments.contains("--show") || ProcessInfo.processInfo.environment["T3QC_SHOW"] != nil {
             controller.show()
         }
     }
+
+    @objc private func stopReporting() { usage.cancel() }
 
     func applicationWillTerminate(_ notification: Notification) {
         updates.stop()

@@ -61,3 +61,5 @@ command, the config file, permissions, building from source and how it works.
 ## Licence
 
 [MIT](LICENSE). Provider logos and names belong to their owners.
+
+[Usage counts](docs/GUIDE.md#usage-counts) are on by default. Turn them off with `t3qc analytics off`.

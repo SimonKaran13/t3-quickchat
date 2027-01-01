@@ -49,13 +49,6 @@ actor WebChatSession {
         return (origin, cookie)
     }
 
-    private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
-    }
-
     private func matchingSessionIDs() -> [String] {
         // The cookie exchange doesn't return the session ID. The CLI preserves the unique pairing label.
         struct Session: Decodable {
@@ -96,6 +89,13 @@ actor WebChatSession {
             throw T3ServerError.auth("t3 \(args.prefix(3).joined(separator: " ")) exited with status \(process.terminationStatus)")
         }
         return data
+    }
+}
+
+final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 
